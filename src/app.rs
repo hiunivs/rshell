@@ -356,6 +356,13 @@ pub(crate) struct TerminalBackgroundTexture {
     pub handle: egui::TextureHandle,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LauncherFilter {
+    All,
+    Frequent,
+    Folder(String),
+}
+
 pub struct RShellApp {
     pub sessions: Vec<Session>,
     pub active: usize,
@@ -364,6 +371,8 @@ pub struct RShellApp {
     /// 底部文件/命令面板是否展开。隐藏时中央 SSH 终端占满剩余高度。
     pub file_manager_visible: bool,
     pub cmd_input: String,
+    pub launcher_search: String,
+    pub launcher_filter: LauncherFilter,
     // 已保存的连接
     pub config: AppConfig,
     // 命令输入历史
@@ -533,7 +542,7 @@ impl RShellApp {
         };
         cc.egui_ctx.set_theme(theme_pref);
         crate::ui::settings::apply_native_window_theme(&cc.egui_ctx, loaded_config.theme_mode);
-        crate::ui::settings::apply_color_scheme(&cc.egui_ctx, loaded_config.color_scheme);
+        crate::ui::theme::apply(&cc.egui_ctx, loaded_config.color_scheme);
         crate::secrets::configure(loaded_config.password_storage);
         let updater = crate::update::UpdateManager::new(&loaded_config.updates);
         let config_load_error = config::take_load_error();
@@ -566,6 +575,8 @@ impl RShellApp {
             bottom_tab: BottomTab::Files,
             file_manager_visible: true,
             cmd_input: String::new(),
+            launcher_search: String::new(),
+            launcher_filter: LauncherFilter::All,
             config: loaded_config,
             cmd_history: Vec::new(),
             cmd_hist_idx: None,
@@ -851,17 +862,6 @@ impl eframe::App for RShellApp {
             }
         }
 
-        // fullsize_content_view 会让内容延伸到 macOS 原生标题栏下方。
-        // 预留标题栏高度并用与窗体一致的 panel_fill 填充，避免控件与交通灯重叠。
-        #[cfg(target_os = "macos")]
-        {
-            let titlebar_fill = ui.visuals().panel_fill;
-            egui::Panel::top("native_titlebar_background")
-                .exact_size(28.0)
-                .frame(egui::Frame::new().fill(titlebar_fill))
-                .show(ui, |_ui| {});
-        }
-
         // 1. 喂所有会话的终端数据,取走监控指标与文件服务事件。只有当前实际
         // 展示的会话（系统信息页映射到其源会话）保持 1 秒监控频率，
         // 其余会话暂停监控并在重新激活时立即采样。
@@ -904,10 +904,16 @@ impl eframe::App for RShellApp {
                 }
             }
         }
-        // 3. 顺序决定区域划分：左侧栏(满高)->右上标签栏->底部文件区->中央内容。
+        // 3. 左侧栏占满窗口高度，标签栏和文件区仅占右侧内容区。
         // 系统信息页和 SSH 新建连接页使用完整的中央高度，不显示底部文件窗口。
-        self.show_sidebar(ui);
-        self.show_tab_bar(ui);
+        let show_sidebar = !self.active_is_launcher() || !self.config.connections.is_empty();
+        if show_sidebar {
+            self.show_sidebar(ui);
+        } else {
+            self.launcher_filter = LauncherFilter::All;
+            self.launcher_search.clear();
+        }
+        self.show_tab_bar(ui, show_sidebar);
         // 调试开关:禁用部分 UI 用于定位拖拽冲突
         let active_is_sysinfo = self
             .sessions
@@ -932,7 +938,9 @@ impl eframe::App for RShellApp {
         self.show_editor_viewport(ui);
         self.show_preview_dialogs(ui);
         // 侧栏拖拽覆盖条:必须在终端之后注册,否则把手右半边被终端 painter 吃掉
-        self.show_sidebar_resize_grip(ui);
+        if show_sidebar {
+            self.show_sidebar_resize_grip(ui);
+        }
         #[cfg(target_os = "macos")]
         crate::macos_dock::restore_dock_window_order_if_pending();
     }

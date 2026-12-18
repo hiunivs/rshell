@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::app::RShellApp;
+    use crate::app::{LauncherFilter, RShellApp};
     use crate::session::files::FileEntry;
 
     fn entry(name: &str, is_dir: bool, size: u64) -> FileEntry {
@@ -72,8 +72,336 @@ mod tests {
         eprintln!("saved /tmp/rshell_library.png");
     }
 
+    fn demo_config() -> crate::config::AppConfig {
+        let mut config = crate::config::AppConfig::default();
+        for (i, (alias, group, tag)) in [
+            ("API Gateway", "生产环境", "gateway"),
+            ("数据库主节点", "生产环境", "postgres"),
+            ("Web Server", "生产环境", "web"),
+            ("集成测试", "开发与测试", "staging"),
+            ("构建服务器", "开发与测试", "ci"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let host = format!("192.0.2.{}", 10 + i);
+            config.connections.push(crate::config::SavedConnection {
+                name: format!("dev@{host}:22"),
+                alias: alias.into(),
+                host,
+                port: 22,
+                user: "dev".into(),
+                group: group.into(),
+                tags: vec![tag.into()],
+                ..Default::default()
+            });
+        }
+        config.record_connection_use("dev@192.0.2.10:22");
+        config.record_connection_use("dev@192.0.2.11:22");
+        config
+    }
+
     #[test]
-    fn launcher_group_header_stays_close_to_its_cards() {
+    fn welcome_has_one_set_of_actions_and_no_empty_sidebar() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, Default::default()));
+        harness.run_steps(3);
+        assert!(
+            egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new("sidebar"))
+                .is_none()
+        );
+        #[cfg(target_os = "macos")]
+        assert!(harness.get_by_label("工作区").rect().left() >= 80.0);
+        for title in ["新建连接", "本机终端", "导入连接", "连接库", "设置"] {
+            assert!(
+                harness
+                    .ctx
+                    .content_rect()
+                    .contains_rect(harness.get_by_label(title).rect())
+            );
+        }
+        harness.get_by_label("新建连接").click();
+        harness.run_steps(3);
+        assert!(harness.state().lc_open);
+    }
+
+    #[test]
+    fn sidebar_spans_window_beside_compact_session_tabs() {
+        use egui::containers::panel::PanelState;
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
+        harness.run_steps(3);
+        let window = harness.ctx.content_rect();
+        let panel = |name| {
+            PanelState::load(&harness.ctx, egui::Id::new(name))
+                .unwrap()
+                .outer_rect
+        };
+        let sidebar = panel("sidebar");
+        let toolbar = panel("tab_bar");
+        assert_eq!(sidebar.min, window.min);
+        assert_eq!(sidebar.bottom(), window.bottom());
+        assert_eq!(toolbar.left(), sidebar.right());
+        assert_eq!(toolbar.top(), window.top());
+        assert_eq!(toolbar.right(), window.right());
+        assert!(toolbar.height() <= 32.0, "{toolbar:?}");
+        assert!(toolbar.contains_rect(harness.get_by_label("工作区").rect()));
+        assert!(harness.query_by_label("RShell").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn empty_tab_bar_space_drags_window_and_plus_opens_tab() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
+        let session = &mut harness.state_mut().sessions[0];
+        session.kind = crate::app::SessionKind::Ssh;
+        session.title = "test@example.com".into();
+        harness.run_steps(3);
+        harness.get_by_label("新建 SSH 标签").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().sessions.len(), 2);
+        harness.get_by_label("test@example.com").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().active, 0);
+        let pos = egui::pos2(620.0, 16.0);
+        harness.hover_at(pos);
+        harness.run_steps(1);
+        harness.drag_at(pos);
+        harness.run_steps(1);
+        assert!(
+            harness.output().viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::StartDrag)
+        );
+    }
+
+    #[test]
+    fn launcher_frequent_filter_and_search_use_the_same_list() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
+        harness.run_steps(3);
+        // A frequent host appears only once in the default view.
+        assert!(harness.get_by_label("API Gateway").rect().is_positive());
+        harness.get_by_label("常用连接 (2)").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().launcher_filter, LauncherFilter::Frequent);
+        assert!(harness.query_by_label("Web Server").is_none());
+        let search = harness.get_by_role(egui::accesskit::Role::TextInput);
+        search.click();
+        search.type_text("API");
+        harness.run_steps(3);
+        assert_eq!(harness.state().launcher_search, "API");
+        assert!(harness.query_by_label("数据库主节点").is_none());
+        harness.get_by_label("清空搜索").click();
+        harness.run_steps(3);
+        assert!(harness.state().launcher_search.is_empty());
+        harness.get_by_label("数据库主节点").click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label("编辑连接…").click();
+        harness.run_steps(3);
+        assert!(harness.state().lc_open);
+        assert_eq!(harness.state().lc_host, "192.0.2.11");
+    }
+
+    #[test]
+    fn launcher_filters_folders_and_search_then_clears_both() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
+        harness.run_steps(3);
+        harness.get_by_label("开发与测试 (2)").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().launcher_filter,
+            LauncherFilter::Folder("开发与测试".into())
+        );
+        assert!(harness.query_by_label("常用连接").is_none());
+        assert!(harness.query_by_label("Web Server").is_none());
+        harness.state_mut().launcher_search = "STAGING".into();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("集成测试").is_some());
+        assert!(harness.query_by_label("构建服务器").is_none());
+        harness.state_mut().launcher_search = "missing".into();
+        harness.run_steps(2);
+        harness.get_by_label("清除筛选").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Web Server").is_some());
+        assert!(harness.state().launcher_search.is_empty());
+        assert_eq!(harness.state().launcher_filter, LauncherFilter::All);
+    }
+
+    #[test]
+    fn launcher_can_create_a_connection_in_current_folder() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
+        harness.state_mut().launcher_filter = LauncherFilter::Folder("生产环境".into());
+        harness.run_steps(3);
+        let add = harness.get_by_label("新建连接").rect();
+        assert!(harness.ctx.content_rect().contains_rect(add));
+        harness.get_by_label("新建连接").click();
+        harness.run_steps(3);
+        assert!(harness.state().lc_open);
+        assert_eq!(harness.state().lc_group, "生产环境");
+    }
+
+    #[test]
+    fn long_session_tabs_leave_toolbar_accessible_at_minimum_width() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1024.0, 640.0))
+            .build_eframe(|cc| RShellApp::new_with_config(cc, Default::default()));
+        let app = harness.state_mut();
+        for id in 2..=12 {
+            let mut session = crate::app::Session::sysinfo(id, 1, "example.com");
+            session.title = format!("monitor-{id}-a-very-long-host-name.example.com");
+            app.sessions.push(session);
+        }
+        app.active = 11;
+        harness.run_steps(24);
+        let active = harness
+            .get_by_label("monitor-12-a-very-long-host-name.example.com")
+            .rect();
+        assert!(
+            harness.ctx.content_rect().contains_rect(active),
+            "{active:?}"
+        );
+        assert!(
+            harness
+                .ctx
+                .content_rect()
+                .contains_rect(harness.get_by_label("设置").rect())
+        );
+        let button = harness.get_by_label("连接库");
+        assert!(harness.ctx.content_rect().contains_rect(button.rect()));
+        button.click();
+        harness.run_steps(3);
+        assert!(harness.state().show_library);
+    }
+
+    #[test]
+    #[ignore]
+    fn render_workspace_themes() {
+        for (theme, name) in [
+            (crate::config::ThemeMode::Dark, "dark"),
+            (crate::config::ThemeMode::Light, "light"),
+        ] {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_theme(if theme == crate::config::ThemeMode::Dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                })
+                .build_eframe(|cc| {
+                    RShellApp::new_with_config(
+                        cc,
+                        crate::config::AppConfig {
+                            theme_mode: theme,
+                            ..Default::default()
+                        },
+                    )
+                });
+            harness.set_size(egui::vec2(1280.0, 800.0));
+            harness.run_steps(4);
+            harness
+                .render()
+                .unwrap()
+                .save(std::env::temp_dir().join(format!("rshell_empty_{name}.png")))
+                .unwrap();
+            let demo = demo_config();
+            harness.state_mut().config.folders = vec!["生产环境".into(), "开发与测试".into()];
+            harness.state_mut().config.connections = demo.connections;
+            harness.state_mut().config.connection_usage = demo.connection_usage;
+            harness.run_steps(4);
+            harness
+                .render()
+                .unwrap()
+                .save(std::env::temp_dir().join(format!("rshell_workspace_{name}.png")))
+                .unwrap();
+            harness.set_size(egui::vec2(1024.0, 640.0));
+            let ctx = harness.ctx.clone();
+            let app = harness.state_mut();
+            let session = &mut app.sessions[0];
+            session.kind = crate::app::SessionKind::Ssh;
+            session.title = "dev@API Gateway".into();
+            session.host = "192.0.2.10".into();
+            let mut term = crate::term_view::TermView::preview(&ctx);
+            term.feed_str("\x1b[32mdev@gateway\x1b[0m:\x1b[34m~/workspace\x1b[0m$ ls\r\nCargo.toml  README.md  src  tests\r\n\x1b[32mdev@gateway\x1b[0m:\x1b[34m~/workspace\x1b[0m$ ");
+            session.term = Some(term);
+            session.fm.entries = vec![
+                entry("src", true, 0),
+                entry("tests", true, 0),
+                entry("Cargo.toml", false, 2140),
+                entry("README.md", false, 4096),
+            ];
+            session.fm.path_edit = "/home/dev/workspace".into();
+            use crate::session::monitor::{ProcInfo, SystemMetrics};
+            session.monitor.update(std::sync::Arc::new(SystemMetrics {
+                cpu_percent: 26.0,
+                uptime_secs: 890000,
+                mem_total_kb: 8192000,
+                mem_used_kb: 5300000,
+                swap_total_kb: 4096000,
+                swap_used_kb: 100000,
+                load: [0.3, 0.28, 0.16],
+                net_rx_bps: 32000.0,
+                net_tx_bps: 1250000.0,
+                rtt_ms: 16,
+                procs: ["gateway", "postgres", "nginx", "redis", "systemd"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, command)| ProcInfo {
+                        command: command.into(),
+                        cpu: 7.0 / (i + 1) as f32,
+                        rss_kb: 540000 / (i + 1) as u64,
+                    })
+                    .collect(),
+                ..Default::default()
+            }));
+            for i in 1..60 {
+                let t = i as f64;
+                session.monitor.net_history.push_back((
+                    300000.0 + 210000.0 * (t * 0.45).sin() + 75000.0 * (t * 1.3).cos(),
+                    690000.0 + 400000.0 * (t * 0.26).cos() + 130000.0 * (t * 1.5).sin(),
+                ));
+            }
+            harness.run_steps(5);
+            harness
+                .render()
+                .unwrap()
+                .save(std::env::temp_dir().join(format!("rshell_session_{name}.png")))
+                .unwrap();
+            harness.state_mut().open_settings_viewport();
+            harness.run_steps(5);
+            harness
+                .render()
+                .unwrap()
+                .save(std::env::temp_dir().join(format!("rshell_settings_{name}.png")))
+                .unwrap();
+            harness.state_mut().show_settings = false;
+            harness.state_mut().open_connection_library_viewport();
+            harness.run_steps(5);
+            harness
+                .render()
+                .unwrap()
+                .save(std::env::temp_dir().join(format!("rshell_library_{name}.png")))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn launcher_group_header_stays_close_to_its_rows() {
         use egui_kittest::kittest::Queryable;
 
         let mut harness = egui_kittest::Harness::new_eframe(|cc| RShellApp::new(cc));
@@ -211,7 +539,7 @@ mod tests {
         );
     }
 
-    /// 渲染多连接标签栏:验证自绘标签块(× 在左,选中高亮,块间间隙)
+    /// 渲染多连接标签栏:验证标签选中状态和间距
     #[test]
     #[ignore]
     fn render_tab_bar() {
@@ -332,7 +660,8 @@ mod tests {
     #[ignore]
     fn sidebar_drag_persists() {
         use egui::containers::panel::PanelState;
-        let mut harness = egui_kittest::Harness::new_eframe(|cc| RShellApp::new(cc));
+        let mut harness =
+            egui_kittest::Harness::new_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
         harness.set_size(egui::vec2(1280.0, 800.0));
         harness.run_steps(3);
         let width = |h: &egui_kittest::Harness<RShellApp>| {
@@ -378,7 +707,18 @@ mod tests {
     fn sidebar_drag_clamps_at_min() {
         use crate::ui::sidebar::SIDEBAR_W_MIN;
         use egui::containers::panel::PanelState;
-        let mut harness = egui_kittest::Harness::new_eframe(|cc| RShellApp::new(cc));
+        let mut harness =
+            egui_kittest::Harness::new_eframe(|cc| RShellApp::new_with_config(cc, demo_config()));
+        // 拖动带圆角分区的监控侧栏，覆盖边框和内边距占用的宽度。
+        let session = &mut harness.state_mut().sessions[0];
+        session.kind = crate::app::SessionKind::Ssh;
+        session.host = "192.0.2.10".into();
+        session.monitor.update(std::sync::Arc::new(
+            crate::session::monitor::SystemMetrics {
+                load: [0.30, 0.28, 0.16],
+                ..Default::default()
+            },
+        ));
         harness.set_size(egui::vec2(1280.0, 800.0));
         harness.run_steps(3);
         let width = |h: &egui_kittest::Harness<RShellApp>| {

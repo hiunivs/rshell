@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Alternative commercial licensing and AGPL section 7 terms: see NOTICE.
 
+use super::icons::{Icon, icon_button};
 use crate::app::{MonitorView, ProcSort, RShellApp};
 use crate::session::monitor::SystemMetrics;
 use egui::{Color32, Pos2, RichText, Stroke, vec2};
@@ -14,10 +15,7 @@ fn debug_resize_enabled() -> bool {
 }
 
 /// 侧栏宽度范围(Panel::left 的 size_range 与覆盖条 clamp 共用)。
-/// 下限必须 ≥ 内容最小宽(约 164:usage_row 32+66+20+间距 16,加分区框
-/// 内边距 12+描边 2,加面板边距 16),
-/// 否则拖到下限以下时 egui 按内容矩形给右侧面板留位、侧栏却被裁剪显示,
-/// 两者之间露出一条背景黑缝
+/// 保留进程表的最小宽度，防止拖动时内容撑开面板。
 pub(crate) const SIDEBAR_W_MIN: f32 = 168.0;
 pub(crate) const SIDEBAR_W_MAX: f32 = 320.0;
 
@@ -31,14 +29,25 @@ impl RShellApp {
         ui.style_mut().visuals.widgets.hovered.fg_stroke = Stroke::NONE;
         ui.style_mut().visuals.widgets.active.fg_stroke = Stroke::NONE;
         egui::Panel::left("sidebar")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin::symmetric(9, 7)),
+            )
             .resizable(true)
-            // 默认 234(原 180 基础上 +30%)
-            .default_size(234.0)
+            .default_size(216.0)
             .size_range(SIDEBAR_W_MIN..=SIDEBAR_W_MAX)
             .show(ui, |ui| {
                 // 仅原生 Panel 分隔线保持隐藏，侧栏内部控件恢复原样。
                 ui.style_mut().visuals.widgets.hovered.fg_stroke = hovered_fg;
                 ui.style_mut().visuals.widgets.active.fg_stroke = active_fg;
+                #[cfg(target_os = "macos")]
+                ui.add_space(super::dialog::native_title_bar_height());
+                if self.active_is_launcher() {
+                    self.launcher_sidebar(ui);
+                    return;
+                }
+                ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
                 // 点击"系统信息"标题后置位,绘制结束后打开详细页标签
                 let mut open_sysinfo = false;
                 // auto_shrink 关掉:宽度始终填满面板,
@@ -62,10 +71,12 @@ impl RShellApp {
                                 Arc::new(Vec::new()),
                             ),
                         };
-                        let has_data = metrics.is_some();
+                        let connected = self.effective_session().is_some_and(|s| s.is_connected());
 
-                        // 每个分区套一个圆角包围框,模块边界一眼可辨
-                        framed_section(ui, |ui| sidebar_status(ui, &host, has_data));
+                        // 五个监控模块共用圆角外框，随侧栏宽度对齐。
+                        framed_section(ui, |ui| {
+                            sidebar_status(ui, &host, connected, metrics.is_some())
+                        });
                         framed_section(ui, |ui| {
                             if sidebar_sysinfo(ui, metrics.as_deref()) {
                                 open_sysinfo = true;
@@ -156,17 +167,13 @@ impl RShellApp {
 // 格式化辅助
 // ---------------------------------------------------------------------------
 
-/// 侧栏分区的圆角包围框:描边 + 内边距,宽度填满侧栏
 fn framed_section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .stroke(Stroke::new(
-            1.0,
-            ui.visuals().widgets.noninteractive.bg_stroke.color,
-        ))
-        .corner_radius(egui::CornerRadius::same(4))
+        .fill(ui.visuals().window_fill)
+        .stroke(ui.visuals().window_stroke)
+        .corner_radius(7)
         .inner_margin(egui::Margin::symmetric(6, 5))
         .show(ui, |ui| {
-            // 内容填满框宽,否则框随内容收缩、各框宽窄不一
             ui.set_min_width(ui.available_width());
             add(ui);
         });
@@ -257,84 +264,62 @@ fn usage_color(frac: f32) -> Color32 {
 // 各分区
 // ---------------------------------------------------------------------------
 
-/// 同步状态 / IP
-fn sidebar_status(ui: &mut egui::Ui, host: &str, has_data: bool) {
+fn sidebar_status(ui: &mut egui::Ui, host: &str, connected: bool, metrics: bool) {
+    let (status, color) = if !connected {
+        ("已断开", ui.visuals().error_fg_color)
+    } else if metrics {
+        ("监控中", Color32::from_rgb(35, 175, 121))
+    } else {
+        ("等待监控数据", ui.visuals().weak_text_color())
+    };
     ui.horizontal(|ui| {
-        ui.label("状态");
-        ui.label(RichText::new("●").color(if has_data {
-            Color32::from_rgb(0x35, 0xC4, 0x50)
-        } else {
-            Color32::DARK_GRAY
-        }));
-    });
-    ui.horizontal(|ui| {
-        ui.label("IP");
-        // 主机名可能很长,截断显示以免撑高内容最小宽
-        ui.add(egui::Label::new(RichText::new(host).strong()).truncate());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if sidebar_copy_button(ui).clicked() {
-                ui.ctx().copy_text(host.to_string());
-            }
-        });
-    });
-}
-
-/// 固定几何尺寸的侧栏复制按钮。
-///
-/// 标准 `small_button` 会根据上一帧的 hover 状态选取不同的 Frame 样式；
-/// 在紧贴自适应卡片底部时，状态边距可能反向撑大父布局。这里把交互态只用于
-/// 颜色，描边始终画在固定矩形内部，避免同步状态卡片悬停时改变高度。
-fn sidebar_copy_button(ui: &mut egui::Ui) -> egui::Response {
-    let text = "复制";
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let text_size = ui.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(text.to_owned(), font.clone(), ui.visuals().text_color())
-            .size()
-    });
-    let size = vec2((text_size.x + 10.0).ceil(), text_size.y.ceil() + 2.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let visuals = ui.style().interact(&response);
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(3),
-        visuals.weak_bg_fill,
-        visuals.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        font,
-        visuals.fg_stroke.color,
-    );
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("复制 IP 地址")
-}
-
-/// 系统信息:运行时间、负载、CPU/内存/交换。
-/// 标题是带边框和填充的按钮(一眼可知可点),返回是否被点击
-fn sidebar_sysinfo(ui: &mut egui::Ui, m: Option<&SystemMetrics>) -> bool {
-    let button_h =
-        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-    let open_detail = ui
-        .allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), button_h),
-            egui::Layout::right_to_left(egui::Align::Center),
+        let (dot, response) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.8, color);
+        response.on_hover_text(status);
+        let width = (ui.available_width() - 30.0).max(36.0);
+        ui.allocate_ui_with_layout(
+            vec2(width, 23.0),
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.add(egui::Button::new("系统信息").frame_when_inactive(true))
+                ui.add(egui::Label::new(RichText::new(host).strong().size(15.0)).truncate())
+                    .on_hover_text(host);
+            },
+        );
+        if icon_button(
+            ui,
+            Icon::Copy,
+            "复制主机地址",
+            vec2(23.0, 23.0),
+            14.0,
+            ui.visuals().weak_text_color(),
+        )
+        .clicked()
+        {
+            ui.ctx().copy_text(host.to_string());
+        }
+    });
+    if !connected || !metrics {
+        ui.label(RichText::new(status).weak().size(12.0));
+    }
+}
+
+fn sidebar_sysinfo(ui: &mut egui::Ui, m: Option<&SystemMetrics>) -> bool {
+    let open_detail = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new("系统资源").strong().size(14.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.link("详情")
                     .on_hover_text("打开详细系统信息页")
                     .clicked()
-            },
-        )
+            })
+            .inner
+        })
         .inner;
     egui::Grid::new("sysinfo_grid").show(ui, |ui| {
-        ui.label("运行");
+        ui.weak("运行");
         ui.label(m.map(|m| fmt_uptime(m.uptime_secs)).unwrap_or("—".into()));
         ui.end_row();
-        ui.label("负载");
+        ui.weak("负载");
         ui.label(
             m.map(|m| format!("{:.2}, {:.2}, {:.2}", m.load[0], m.load[1], m.load[2]))
                 .unwrap_or("—".into()),
@@ -342,85 +327,45 @@ fn sidebar_sysinfo(ui: &mut egui::Ui, m: Option<&SystemMetrics>) -> bool {
         ui.end_row();
     });
 
-    // 三行的文本列宽统一,保证进度条长度一致(否则文本长的行进度条短,
-    // 文本短的行进度条长,参差不齐)
-    let cpu_text = m
-        .map(|mm| format!("{:.0}%", mm.cpu_percent))
-        .unwrap_or_else(|| "—".into());
-    let mem_text = m
-        .map(|mm| format!("{}/{}", fmt_kb(mm.mem_used_kb), fmt_kb(mm.mem_total_kb)))
-        .unwrap_or_else(|| "—".into());
-    let swap_text = m
-        .map(|mm| format!("{}/{}", fmt_kb(mm.swap_used_kb), fmt_kb(mm.swap_total_kb)))
-        .unwrap_or_else(|| "—".into());
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let measure = |s: &str| {
-        ui.fonts_mut(|f| {
-            f.layout_no_wrap(s.to_string(), font.clone(), ui.visuals().text_color())
-                .size()
-                .x
-        })
-    };
-    let text_w = measure(&cpu_text)
-        .max(measure(&mem_text))
-        .max(measure(&swap_text));
-
-    let cpu = m.map(|mm| mm.cpu_percent / 100.0).unwrap_or(0.0);
-    usage_row(ui, "CPU", cpu, cpu_text, usage_color(cpu), text_w);
-    let mem_frac = m
-        .map(|mm| pct(mm.mem_used_kb, mm.mem_total_kb))
-        .unwrap_or(0.0);
-    usage_row(
-        ui,
-        "内存",
-        mem_frac,
-        mem_text,
-        usage_color(mem_frac),
-        text_w,
-    );
-    let swap_frac = m
-        .map(|mm| pct(mm.swap_used_kb, mm.swap_total_kb))
-        .unwrap_or(0.0);
-    usage_row(
-        ui,
-        "交换",
-        swap_frac,
-        swap_text,
-        usage_color(swap_frac),
-        text_w,
-    );
+    let cpu = m.map_or(0.0, |m| m.cpu_percent / 100.0);
+    usage_row(ui, "CPU", cpu, m.map(|_| format!("{:.0}%", cpu * 100.0)));
+    for (label, values) in [
+        ("内存", m.map(|m| (m.mem_used_kb, m.mem_total_kb))),
+        ("交换", m.map(|m| (m.swap_used_kb, m.swap_total_kb))),
+    ] {
+        let frac = values.map_or(0.0, |(used, total)| pct(used, total));
+        usage_row(
+            ui,
+            label,
+            frac,
+            values.map(|(used, total)| format!("{} / {}", fmt_kb(used), fmt_kb(total))),
+        );
+    }
     open_detail
 }
 
-/// label 定宽 + 文本列定宽(text_w)+ bar 吃剩余。
-/// 三行共用同一个 text_w,进度条长度一致。
-/// 注意:ProgressBar 默认会占满剩余宽度,后面再跟文本会超出面板,
-/// 导致 PanelState 膨胀到 size_range 上限(拖拽被顶死)
-fn usage_row(ui: &mut egui::Ui, label: &str, frac: f32, text: String, color: Color32, text_w: f32) {
+/// 数值与进度条分行，窄侧栏也能读到完整单位。
+fn usage_row(ui: &mut egui::Ui, label: &str, frac: f32, text: Option<String>) {
     ui.horizontal(|ui| {
-        let avail = ui.available_width();
-        let label_w = 32.0;
-        let spacing = ui.spacing().item_spacing.x;
-        // 百分比使用 TextStyle::Button，区域高度跟随内置字体的真实行高。
-        let row_h = ui
-            .text_style_height(&egui::TextStyle::Body)
-            .max(ui.text_style_height(&egui::TextStyle::Button))
-            .ceil();
-        // 保留文字所在行的高度，只缩细进度条并由 horizontal 布局垂直居中。
-        // 直接压缩整行会再次造成百分比文字上下偏移。
-        let bar_h = row_h * (2.0 / 3.0);
-        // 侧栏过窄时:先保 bar 下限 20,文本按可用截断
-        let text_w = text_w.min((avail - label_w - 20.0 - 2.0 * spacing).max(0.0));
-        let bar_w = (avail - label_w - text_w - 2.0 * spacing).max(20.0);
-        ui.add_sized([label_w, row_h], egui::Label::new(label));
-        let bar = egui::ProgressBar::new(frac)
-            .fill(color)
-            .show_percentage()
-            .desired_width(bar_w)
-            .desired_height(bar_h);
-        ui.add(bar);
-        ui.add_sized([text_w, row_h], egui::Label::new(text).truncate());
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text.as_deref().unwrap_or("—")).size(12.0))
+                    .truncate(),
+            )
+            .on_hover_text(format!("{:.1}%", frac * 100.0));
+        });
     });
+    let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(track, 2.0, ui.visuals().widgets.inactive.bg_fill);
+    if frac > 0.0 {
+        let filled = egui::Rect::from_min_size(
+            track.min,
+            vec2(track.width() * frac.min(1.0), track.height()),
+        );
+        ui.painter().rect_filled(filled, 2.0, usage_color(frac));
+    }
 }
 
 /// 按排序键取前 10(采集层给的是全量进程,排序/截断都在这里做)
@@ -458,51 +403,40 @@ fn sidebar_processes(
     let spacing = ui.spacing().item_spacing.x;
     let cmd_w = (ui.available_width() - 56.0 - 36.0 - 2.0 * spacing).max(20.0);
     ui.horizontal(|ui| {
-        let cols = [
-            (
-                "内存",
-                56.0,
-                ProcSort::Mem,
-                Color32::from_rgb(0x3D, 0x7E, 0xE8),
-            ),
-            (
-                "CPU",
-                36.0,
-                ProcSort::Cpu,
-                Color32::from_rgb(0xE8, 0x4C, 0x3D),
-            ),
-        ];
-        for (t, w, key, c) in cols {
-            // 选中列提亮底色,提示当前排序键
-            let bg = if *sort == key {
-                c.gamma_multiply(1.5)
-            } else {
-                c
-            };
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), egui::Sense::click());
+        for (t, w, key) in [("内存", 56.0, ProcSort::Mem), ("CPU", 36.0, ProcSort::Cpu)] {
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), egui::Sense::click());
             if resp.clicked() {
                 *sort = key;
             }
+            let selected = *sort == key;
+            if selected || resp.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    5.0,
+                    if selected {
+                        ui.visuals().selection.bg_fill
+                    } else {
+                        ui.visuals().faint_bg_color
+                    },
+                );
+            }
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("按{t}排序"));
-            ui.painter().rect_filled(rect, 0.0, bg);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 t,
-                egui::FontId::proportional(11.0),
-                Color32::WHITE,
+                egui::FontId::proportional(12.0),
+                if selected {
+                    ui.visuals().hyperlink_color
+                } else {
+                    ui.visuals().weak_text_color()
+                },
             );
         }
-        let (rect, _) = ui.allocate_exact_size(vec2(cmd_w, 16.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(rect, 0.0, Color32::from_rgb(0x5B, 0x9B, 0xD5));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "进程",
-            egui::FontId::proportional(11.0),
-            Color32::WHITE,
+        ui.add_sized(
+            [cmd_w, 20.0],
+            egui::Label::new(RichText::new("进程").weak().size(12.0)).truncate(),
         );
     });
     match m {
@@ -553,47 +487,57 @@ fn sidebar_network(ui: &mut egui::Ui, monitor: &mut MonitorView) {
         (None, Some(m)) => (m.net_rx_bps, m.net_tx_bps),
         _ => (0.0, 0.0),
     };
+    let tx_color = ui.visuals().hyperlink_color;
+    let rx_color = ui.visuals().weak_text_color();
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("↑{}", fmt_rate(tx))).color(Color32::from_rgb(0xC4, 0x28, 0x1C)),
-        );
-        ui.label(
-            RichText::new(format!("↓{}", fmt_rate(rx))).color(Color32::from_rgb(0x1C, 0x8B, 0x4A)),
-        );
+        ui.label(RichText::new("网络").strong().size(14.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // 网卡选择:全部 + 各网卡
             let cur = monitor.net_sel.clone().unwrap_or_else(|| "全部".into());
             let names: Vec<String> = metrics
                 .map(|m| m.nets.iter().map(|n| n.name.clone()).collect())
                 .unwrap_or_default();
-            ui.menu_button(cur, |ui| {
-                crate::ui::dialog::mark_modal(ui.ctx());
-                if ui
-                    .selectable_label(monitor.net_sel.is_none(), "全部")
-                    .clicked()
-                {
-                    monitor.net_sel = None;
-                    ui.close();
-                }
-                for name in names {
-                    let selected = monitor.net_sel.as_deref() == Some(name.as_str());
-                    if ui.selectable_label(selected, &name).clicked() {
-                        monitor.net_sel = Some(name);
+            egui::ComboBox::from_id_salt("monitor_nic")
+                .selected_text(&cur)
+                .width(ui.available_width().min(110.0))
+                .show_ui(ui, |ui| {
+                    crate::ui::dialog::mark_modal(ui.ctx());
+                    if ui
+                        .selectable_label(monitor.net_sel.is_none(), "全部")
+                        .clicked()
+                    {
+                        monitor.net_sel = None;
                         ui.close();
                     }
-                }
-            });
+                    for name in names {
+                        let selected = monitor.net_sel.as_deref() == Some(name.as_str());
+                        if ui.selectable_label(selected, &name).clicked() {
+                            monitor.net_sel = Some(name);
+                            ui.close();
+                        }
+                    }
+                });
         });
     });
 
-    // 双折线图:rx 绿 / tx 红,共用一个最大值做缩放
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("↑ {}/s", fmt_rate(tx)))
+                .size(11.5)
+                .color(tx_color),
+        );
+        ui.label(
+            RichText::new(format!("↓ {}/s", fmt_rate(rx)))
+                .size(11.5)
+                .color(rx_color),
+        );
+    });
+    // 两条折线共用同一纵轴。
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
-    // 背景和辅助线跟随当前主题；原先写死的浅色会在深色主题下形成白块。
-    let chart_bg = ui.visuals().extreme_bg_color;
+
     let grid_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    p.rect_filled(rect, 2.0, chart_bg);
-    for frac in [0.25, 0.5, 0.75] {
+    for frac in [0.33, 0.67] {
         let y = rect.top() + rect.height() * frac;
         p.hline(rect.left()..=rect.right(), y, Stroke::new(1.0, grid_color));
     }
@@ -618,14 +562,8 @@ fn sidebar_network(ui: &mut egui::Ui, monitor: &mut MonitorView) {
         };
         let rx_pts = to_points(|v| &v.0);
         let tx_pts = to_points(|v| &v.1);
-        p.add(egui::Shape::line(
-            tx_pts,
-            Stroke::new(1.5, Color32::from_rgb(0xE0, 0x6C, 0x50)),
-        ));
-        p.add(egui::Shape::line(
-            rx_pts,
-            Stroke::new(1.5, Color32::from_rgb(0x35, 0xA8, 0x60)),
-        ));
+        p.add(egui::Shape::line(tx_pts, Stroke::new(1.7, tx_color)));
+        p.add(egui::Shape::line(rx_pts, Stroke::new(1.7, rx_color)));
     }
 
     ui.horizontal(|ui| {
@@ -634,9 +572,9 @@ fn sidebar_network(ui: &mut egui::Ui, monitor: &mut MonitorView) {
             .as_ref()
             .map(|m| format!("{}ms", m.rtt_ms))
             .unwrap_or_else(|| "—".into());
-        ui.label(rtt);
+        ui.weak("延迟");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(monitor.metrics.as_ref().map(|_| "").unwrap_or("未连接"));
+            ui.label(rtt);
         });
     });
 }
@@ -644,7 +582,7 @@ fn sidebar_network(ui: &mut egui::Ui, monitor: &mut MonitorView) {
 /// 磁盘列表(路径 可用/大小)
 fn sidebar_disks(ui: &mut egui::Ui, m: Option<&SystemMetrics>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("路径").weak());
+        ui.label(RichText::new("磁盘").strong().size(14.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new("可用/大小").weak());
         });
@@ -656,9 +594,9 @@ fn sidebar_disks(ui: &mut egui::Ui, m: Option<&SystemMetrics>) {
                 let frac = d.usage_frac();
                 // 使用率越高底色越红
                 let bg = if frac > 0.9 {
-                    Color32::from_rgb(0xF5, 0xC6, 0xC0)
+                    ui.visuals().error_fg_color.gamma_multiply(0.14)
                 } else if frac > 0.7 {
-                    Color32::from_rgb(0xF7, 0xE3, 0xB8)
+                    ui.visuals().warn_fg_color.gamma_multiply(0.14)
                 } else {
                     Color32::TRANSPARENT
                 };
@@ -678,7 +616,11 @@ fn sidebar_disks(ui: &mut egui::Ui, m: Option<&SystemMetrics>) {
                         vec2(fill_w, 2.0),
                     ),
                     0.0,
-                    Color32::from_rgb(0x7E, 0xA6, 0xD8),
+                    if frac >= 0.7 {
+                        usage_color(frac)
+                    } else {
+                        ui.visuals().hyperlink_color
+                    },
                 );
                 ui.painter().text(
                     rect.right_center() - vec2(2.0, 0.0),

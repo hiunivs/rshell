@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Alternative commercial licensing and AGPL section 7 terms: see NOTICE.
 
-use crate::app::RShellApp;
+use crate::app::{LauncherFilter, RShellApp};
+use crate::config::{AppConfig, SavedConnection};
 use crate::ui::file_manager::draw_folder_icon;
 use crate::ui::icons::{Icon, icon_button};
 use egui::{Color32, RichText, vec2};
@@ -55,7 +56,7 @@ impl RShellApp {
             connection_library_viewport_id(),
             egui::ViewportBuilder::default()
                 .with_title("RShell 连接库")
-                .with_inner_size([780.0, 500.0])
+                .with_inner_size([846.0, 548.0])
                 .with_min_inner_size([680.0, 400.0]),
             |viewport_ui, viewport_class| {
                 let viewport_ctx = viewport_ui.ctx().clone();
@@ -75,24 +76,31 @@ impl RShellApp {
                 }
 
                 let content_frame = egui::Frame::new()
-                    .fill(viewport_ui.visuals().window_fill())
+                    .fill(viewport_ui.visuals().panel_fill)
                     .inner_margin(egui::Margin::symmetric(14, 12));
                 egui::CentralPanel::default()
                     .frame(content_frame)
                     .show(viewport_ui, |ui| {
                         crate::ui::dialog::polish_page_compact(ui);
-                        // 工具栏
                         ui.horizontal(|ui| {
+                            ui.heading("连接库");
+                            ui.weak(format!("{} 个连接", self.config.connections.len()));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    if super::theme::primary_action(ui, Icon::Plus, "新建连接")
+                                        .clicked()
+                                    {
+                                        self.open_lib_new();
+                                    }
                                     if ui
                                         .add(
                                             egui::Button::image_and_text(
                                                 Icon::Download.image(14.0, Color32::WHITE),
                                                 "导入",
                                             )
-                                            .image_tint_follows_text_color(true),
+                                            .image_tint_follows_text_color(true)
+                                            .frame_when_inactive(false),
                                         )
                                         .clicked()
                                     {
@@ -104,7 +112,8 @@ impl RShellApp {
                                                 Icon::Upload.image(14.0, Color32::WHITE),
                                                 "导出",
                                             )
-                                            .image_tint_follows_text_color(true),
+                                            .image_tint_follows_text_color(true)
+                                            .frame_when_inactive(false),
                                         )
                                         .clicked()
                                     {
@@ -118,27 +127,17 @@ impl RShellApp {
                                                 Icon::KeyRound.image(14.0, Color32::WHITE),
                                                 "管理密钥",
                                             )
-                                            .image_tint_follows_text_color(true),
+                                            .image_tint_follows_text_color(true)
+                                            .frame_when_inactive(false),
                                         )
                                         .clicked()
                                     {
                                         self.show_keys = true;
                                     }
-                                    if ui
-                                        .add(
-                                            egui::Button::image_and_text(
-                                                Icon::Plus.image(14.0, Color32::WHITE),
-                                                "连接",
-                                            )
-                                            .image_tint_follows_text_color(true),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.open_lib_new();
-                                    }
                                 },
                             );
                         });
+                        ui.add_space(8.0);
                         if let Some(e) = &self.lib_error {
                             ui.colored_label(Color32::from_rgb(0xE8, 0x4C, 0x3D), e.clone());
                         }
@@ -160,22 +159,8 @@ impl RShellApp {
                             egui::pos2(left_rect.right() + column_gap, body_rect.top()),
                             body_rect.max,
                         );
-                        let panel_fill = ui.visuals().faint_bg_color;
-                        let panel_stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-                        ui.painter().rect(
-                            left_rect,
-                            6.0,
-                            panel_fill,
-                            panel_stroke,
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.painter().rect(
-                            right_rect,
-                            6.0,
-                            panel_fill,
-                            panel_stroke,
-                            egui::StrokeKind::Inside,
-                        );
+                        ui.painter()
+                            .rect_filled(right_rect, 9.0, ui.visuals().window_fill);
                         let left_content = left_rect.shrink(8.0);
                         let right_content = right_rect.shrink(8.0);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
@@ -252,8 +237,8 @@ impl RShellApp {
                                         let title = self
                                             .lib_folder
                                             .as_deref()
-                                            .map(|f| format!("连接列表 · {}", folder_name(f)))
-                                            .unwrap_or_else(|| "连接列表 · 全部".to_string());
+                                            .map(|f| folder_name(f).to_owned())
+                                            .unwrap_or_else(|| "全部连接".to_string());
                                         ui.label(RichText::new(title).strong());
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -375,7 +360,7 @@ impl RShellApp {
                 ui,
                 icon_rect,
                 if root_selected {
-                    Color32::from_rgb(0x4C, 0x9B, 0xE8)
+                    ui.visuals().hyperlink_color
                 } else {
                     ui.visuals().weak_text_color()
                 },
@@ -457,7 +442,7 @@ impl RShellApp {
                     ui,
                     ir,
                     if sel {
-                        Color32::from_rgb(0x4C, 0x9B, 0xE8)
+                        ui.visuals().hyperlink_color
                     } else {
                         ui.visuals().weak_text_color()
                     },
@@ -515,56 +500,16 @@ impl RShellApp {
             })
             .collect();
         if conns.is_empty() {
-            ui.label(RichText::new("（空，点右上 ＋ 连接 添加）").weak());
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.weak("此处暂无连接，点击「新建连接」添加");
+            });
             return;
         }
         let mut act: Option<(String, LibConnAction)> = None;
-        for (row_index, c) in conns.into_iter().enumerate() {
-            let sel = self.lib_conn.as_deref() == Some(&c.name);
-            let (dn, host) = connection_list_identity(c);
-            let kl = key_label(c, &self.config);
-            let fill = if sel {
-                ui.visuals().selection.bg_fill.gamma_multiply(0.55)
-            } else if row_index % 2 == 0 {
-                ui.visuals().extreme_bg_color.gamma_multiply(0.55)
-            } else {
-                Color32::TRANSPARENT
-            };
-            let row = egui::Frame::new()
-                .fill(fill)
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Margin::symmetric(7, 6))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(if sel {
-                            RichText::new(dn).strong()
-                        } else {
-                            RichText::new(dn)
-                        });
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(host).weak().size(9.0).monospace());
-                        for t in &c.tags {
-                            tag_chip(ui, t);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(&kl).weak().small());
-                        });
-                    });
-                });
-            let resp = ui.interact(
-                row.response.rect,
-                ui.id().with(("lib_conn_row", &c.name)),
-                egui::Sense::click(),
-            );
-            if resp.hovered() {
-                ui.painter().rect_stroke(
-                    row.response.rect,
-                    4.0,
-                    ui.visuals().widgets.hovered.bg_stroke,
-                    egui::StrokeKind::Inside,
-                );
-            }
+        for c in conns {
+            let selected = self.lib_conn.as_deref() == Some(&c.name);
+            let resp = connection_row(ui, c, &self.config, selected);
             if resp.clicked() {
                 act = Some((c.name.clone(), LibConnAction::Select));
             }
@@ -798,7 +743,7 @@ impl RShellApp {
         }
     }
 
-    fn open_connection_import(&mut self) {
+    pub(crate) fn open_connection_import(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("JSON", &["json"])
             .pick_file()
@@ -965,7 +910,7 @@ impl RShellApp {
     // =====================================================================
     // 连接编辑
     // =====================================================================
-    fn open_lib_new(&mut self) {
+    pub(crate) fn open_lib_new(&mut self) {
         self.lc_orig = None;
         self.lc_alias.clear();
         self.lc_group = self.lib_folder.clone().unwrap_or_default();
@@ -1084,6 +1029,14 @@ impl RShellApp {
             *c = conn;
         } else {
             self.config.connections.push(conn);
+        }
+        // 新建主机还没有使用记录，保存后避免被常用筛选或旧查询隐藏。
+        if self.lc_orig.is_none() && self.active_is_launcher() {
+            self.launcher_search.clear();
+            if !matches!(&self.launcher_filter, LauncherFilter::Folder(folder) if folder == self.lc_group.trim())
+            {
+                self.launcher_filter = LauncherFilter::All;
+            }
         }
         // 确保分组文件夹存在
         let g = self.lc_group.trim().to_string();
@@ -2132,40 +2085,145 @@ pub(crate) fn parse_tags(s: &str) -> Vec<String> {
         .collect()
 }
 
-fn tag_chip(ui: &mut egui::Ui, t: &str) {
-    let font = egui::FontId::proportional(11.0);
-    let w = ui.fonts_mut(|f| {
-        f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
-            .size()
-            .x
-    });
-    let (r, _) = ui.allocate_exact_size(vec2(w + 10.0, 16.0), egui::Sense::hover());
-    ui.painter().rect_filled(
-        r,
-        8.0,
-        Color32::from_rgba_unmultiplied(0x3C, 0x82, 0xE8, 0x55),
-    );
-    ui.painter().text(
-        r.center(),
-        egui::Align2::CENTER_CENTER,
-        t,
-        font,
-        Color32::from_rgb(0xCF, 0xE2, 0xFF),
-    );
-}
-
-fn key_label(c: &crate::config::SavedConnection, cfg: &crate::config::AppConfig) -> String {
-    if let Some(kid) = &c.key_id {
-        cfg.keys
+fn saved_auth_label(connection: &SavedConnection, config: &AppConfig) -> String {
+    if let Some(key_id) = &connection.key_id {
+        config
+            .keys
             .iter()
-            .find(|k| k.id == *kid)
-            .map(|k| format!("[钥] {}", k.name))
-            .unwrap_or_else(|| "[钥] ?".into())
-    } else if !c.key_path.is_empty() {
-        "[钥] 文件".into()
+            .find(|key| key.id == *key_id)
+            .map(|key| format!("密钥：{}", key.name))
+            .unwrap_or_else(|| "密钥已不存在".into())
+    } else if !connection.key_path.is_empty() {
+        "私钥文件".into()
     } else {
         "密码".into()
     }
+}
+
+/// Shared by the workspace and library. Keep the full identity and metadata
+/// reachable even when the columns are too narrow to display them.
+pub(super) fn connection_row(
+    ui: &mut egui::Ui,
+    connection: &SavedConnection,
+    config: &AppConfig,
+    selected: bool,
+) -> egui::Response {
+    use egui::{Align, Label, Layout, Rect, Sense};
+    let id = ui.id().with(("connection", &connection.name));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return ui.interact(rect, id, Sense::click());
+    }
+    let hovered = ui.rect_contains_pointer(rect) || ui.memory(|m| m.has_focus(id));
+    let v = ui.visuals();
+    if selected || hovered {
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            if selected {
+                v.selection.bg_fill
+            } else {
+                v.faint_bg_color
+            },
+        );
+    }
+    let icon = Rect::from_center_size(rect.left_center() + vec2(25.0, 0.0), vec2(34.0, 34.0));
+    if !selected && !hovered {
+        ui.painter().rect_filled(icon, 9.0, v.faint_bg_color);
+    }
+    Icon::SquareTerminal.paint_at(
+        ui,
+        icon.shrink(8.0),
+        if selected || hovered {
+            v.hyperlink_color
+        } else {
+            v.text_color()
+        },
+    );
+    let auth = saved_auth_label(connection, config);
+    let (name, host) = connection_list_identity(connection);
+    let address = format!("{}@{}:{}", connection.user, host, connection.port);
+    let tags = connection.tags.join(" · ");
+    let auth_width = (rect.width() * 0.23).min(138.0);
+    let tags_width = if tags.is_empty() {
+        0.0
+    } else {
+        (rect.width() * 0.22).min(220.0)
+    };
+    let mut content = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(Rect::from_min_max(
+                rect.min + vec2(55.0, 0.0),
+                rect.max - vec2(12.0, 0.0),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    content.shrink_clip_rect(rect);
+    content.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let title_width = (content.available_width() - auth_width - tags_width).max(60.0);
+    content.allocate_ui_with_layout(
+        vec2(title_width, 40.0),
+        Layout::top_down(Align::Min),
+        |ui| {
+            ui.set_width(title_width - 8.0);
+            let title = if name == address { host } else { name };
+            ui.add(
+                Label::new(RichText::new(title).size(14.5).strong())
+                    .truncate()
+                    .selectable(false),
+            );
+            ui.add(
+                Label::new(RichText::new(&address).weak().size(12.0))
+                    .truncate()
+                    .selectable(false),
+            );
+        },
+    );
+    if !tags.is_empty() {
+        content.allocate_ui_with_layout(
+            vec2(tags_width, 22.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.set_width(tags_width);
+                let fill = if hovered || selected {
+                    ui.visuals().window_fill
+                } else {
+                    ui.visuals().faint_bg_color
+                };
+                egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.add(
+                            Label::new(RichText::new(&tags).weak().size(12.0))
+                                .truncate()
+                                .selectable(false),
+                        );
+                    });
+            },
+        );
+    }
+    content.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let color = ui.visuals().weak_text_color();
+        ui.add(
+            Label::new(RichText::new(&auth).color(color).size(12.0))
+                .truncate()
+                .selectable(false),
+        );
+    });
+    ui.interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            ui.strong(name);
+            ui.label(address);
+            if !tags.is_empty() {
+                ui.label(tags);
+            }
+            ui.label(auth);
+            ui.weak("双击连接 · 右键编辑");
+        })
 }
 
 fn connection_list_identity(c: &crate::config::SavedConnection) -> (&str, &str) {
@@ -2174,7 +2232,24 @@ fn connection_list_identity(c: &crate::config::SavedConnection) -> (&str, &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{connection_list_identity, folder_name, folder_parent, folder_tree_paths};
+    use super::{
+        connection_list_identity, folder_name, folder_parent, folder_tree_paths, saved_auth_label,
+    };
+    use crate::config::{AppConfig, SavedConnection, SavedKey};
+    #[test]
+    fn saved_auth_label_uses_managed_key_name() {
+        let mut config = AppConfig::default();
+        config.keys.push(SavedKey {
+            id: "key-1".into(),
+            name: "生产密钥".into(),
+            ..Default::default()
+        });
+        let connection = SavedConnection {
+            key_id: Some("key-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(saved_auth_label(&connection, &config), "密钥：生产密钥");
+    }
 
     #[test]
     fn folder_tree_parts_reflect_path_hierarchy() {

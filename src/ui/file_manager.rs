@@ -72,17 +72,56 @@ impl RShellApp {
         let divider_stroke = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
         ui.style_mut().visuals.widgets.hovered.fg_stroke = divider_stroke;
         ui.style_mut().visuals.widgets.active.fg_stroke = divider_stroke;
+        // 收窄窗口时给命令栏与终端保留可用高度。
+        let max_height = (ui.available_height() - 142.0).clamp(120.0, 600.0);
         egui::Panel::bottom("file_manager")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(egui::Margin::symmetric(10, 5)),
+            )
             .resizable(true)
             .default_size(300.0)
-            .size_range(120.0..=600.0)
+            .size_range(120.0..=max_height)
             .show(ui, |ui| {
                 ui.style_mut().visuals.widgets.hovered.fg_stroke = hovered_fg;
                 ui.style_mut().visuals.widgets.active.fg_stroke = active_fg;
                 // 页签:文件 | 命令
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Files, "文件");
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Commands, "命令");
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for (tab, title) in [(BottomTab::Files, "文件"), (BottomTab::Commands, "命令")]
+                    {
+                        let active = self.bottom_tab == tab;
+                        let color = if active {
+                            ui.visuals().strong_text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let tab_button = ui.add(
+                            egui::Button::new(RichText::new(title).color(color))
+                                .frame_when_inactive(false)
+                                .min_size(vec2(44.0, 28.0)),
+                        );
+                        if active {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_center_size(
+                                    tab_button.rect.center_bottom() - vec2(0.0, 1.0),
+                                    vec2(25.0, 2.0),
+                                ),
+                                1.0,
+                                ui.visuals().hyperlink_color,
+                            );
+                        }
+                        if tab_button.clicked() {
+                            self.bottom_tab = tab;
+                        }
+                    }
+                    if self.bottom_tab == BottomTab::Files
+                        && let Some(idx) = self.effective_session_idx()
+                    {
+                        ui.add_space(6.0);
+                        fm_toolbar(ui, &mut self.sessions[idx].fm, &self.config.transfers);
+                    }
                     if self.bottom_tab == BottomTab::Commands {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("＋ 新建常用命令").clicked() {
@@ -102,8 +141,6 @@ impl RShellApp {
                         // SysInfo 标签页时操作源会话的文件服务
                         if let Some(idx) = self.effective_session_idx() {
                             let fm = &mut self.sessions[idx].fm;
-                            fm_toolbar(ui, fm, &self.config.transfers);
-                            ui.separator();
                             // 剩余区域只在父布局中分配一次；主体和底栏都用绝对定位的
                             // child UI 绘制，内部字体行高不得反向撑大可缩放 Panel。
                             let content_rect = ui.available_rect_before_wrap();
@@ -215,7 +252,7 @@ impl RShellApp {
                                 fm.show_transfers_pane = !fm.show_transfers_pane;
                             }
                             // 汉堡按钮嵌在 menu_button 里:弹窗自动贴按钮定位,不占布局
-                            footer_ui.menu_button(RichText::new("≡"), |ui| {
+                            super::theme::toolbar_menu(&mut footer_ui, "≡", |ui| {
                                 crate::ui::dialog::mark_modal(ui.ctx());
                                 if ui
                                     .selectable_label(
@@ -235,6 +272,21 @@ impl RShellApp {
                                     ui.close();
                                 }
                             });
+                            footer_ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.weak(format!("{} 项", fm.entries.len()));
+                                    if let Some(entry) = fm.selected.and_then(|i| fm.entries.get(i))
+                                    {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.name).weak().small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                },
+                            );
                             fm_dialogs(ui, fm);
                             fm_drag_drop(ui, fm);
                         } else {
@@ -476,6 +528,9 @@ fn transfer_pane_toggle(ui: &mut egui::Ui, expanded: bool) -> egui::Response {
 
 fn fm_toolbar(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.spacing_mut().button_padding = vec2(7.0, 3.0);
         // 弹窗打开时路径框也不能接收键盘：它是文件面板里绘制更早的输入框，
         // 保留焦点时会和弹窗同时响应同一个回车。
         let modal_blocked = crate::ui::dialog::modal_keyboard_blocked(ui.ctx());
@@ -483,7 +538,8 @@ fn fm_toolbar(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
         let resp = ui
             .add(
                 egui::TextEdit::singleline(&mut fm.path_edit)
-                    .desired_width((ui.available_width() - 360.0).max(60.0))
+                    .desired_width((ui.available_width() - 300.0).max(60.0))
+                    .margin(egui::Margin::symmetric(8, 4))
                     .interactive(!modal_blocked),
             )
             .on_hover_cursor(egui::CursorIcon::Default);
@@ -491,14 +547,11 @@ fn fm_toolbar(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
             let path = fm.path_edit.clone();
             fm.navigate(&path);
         }
-        // 加载提示:历史按钮之前,固定占位避免显隐时路径框宽度跳动
-        let loading_text = if fm.loading { "加载中…" } else { "" };
-        ui.add_sized(
-            [56.0, 14.0],
-            egui::Label::new(RichText::new(loading_text).weak().small()),
-        );
-        // 历史路径
-        ui.menu_button("历史", |ui| {
+        let (status, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+        if fm.loading {
+            egui::Spinner::new().size(14.0).paint_at(ui, status);
+        }
+        super::theme::toolbar_menu(ui, "历史", |ui| {
             crate::ui::dialog::mark_modal(ui.ctx());
             let mut goto: Option<String> = None;
             for h in fm.history.iter().rev().take(12) {
@@ -514,32 +567,39 @@ fn fm_toolbar(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
                 fm.navigate(&h);
             }
         });
-        if ui
-            .add(egui::Button::image(
-                Icon::ChevronUp.image(14.0, ui.visuals().text_color()),
-            ))
-            .on_hover_text("上级目录")
-            .clicked()
+        let icon_color = ui.visuals().text_color();
+        if icon_button(
+            ui,
+            Icon::ChevronUp,
+            "上级目录",
+            vec2(25.0, 25.0),
+            15.0,
+            icon_color,
+        )
+        .clicked()
         {
             fm.go_parent();
         }
-        if ui
-            .add(egui::Button::image(
-                Icon::RefreshCw.image(14.0, ui.visuals().text_color()),
-            ))
-            .on_hover_text("刷新")
-            .clicked()
+        if icon_button(
+            ui,
+            Icon::RefreshCw,
+            "刷新",
+            vec2(25.0, 25.0),
+            15.0,
+            icon_color,
+        )
+        .clicked()
         {
             fm.refresh();
         }
-        ui.menu_button("新建", |ui| fm_new_menu(ui, fm))
-            .response
+        ui.separator();
+        super::theme::toolbar_menu(ui, "新建", |ui| fm_new_menu(ui, fm))
             .on_hover_text("新建文件夹或文件");
         if ui
-            .add(egui::Button::image_and_text(
-                Icon::Upload.image(14.0, ui.visuals().text_color()),
-                "上传",
-            ))
+            .add(
+                egui::Button::image_and_text(Icon::Upload.image(14.0, icon_color), "上传")
+                    .frame_when_inactive(false),
+            )
             .clicked()
             && let Some(path) = rfd::FileDialog::new().pick_file()
         {
@@ -548,10 +608,10 @@ fn fm_toolbar(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
         // 下载选中项(文件/目录自动检测)
         let sel_entry = fm.selected.and_then(|i| fm.entries.get(i)).cloned();
         if ui
-            .add(egui::Button::image_and_text(
-                Icon::Download.image(14.0, ui.visuals().text_color()),
-                "下载",
-            ))
+            .add(
+                egui::Button::image_and_text(Icon::Download.image(14.0, icon_color), "下载")
+                    .frame_when_inactive(false),
+            )
             .clicked()
         {
             if let Some(entry) = sel_entry {
@@ -667,7 +727,7 @@ fn fm_tree_and_table(
         .map(|err| (err.clone(), Color32::from_rgb(0xD8, 0x3A, 0x3A)));
     if let Some((text, color)) = overlay {
         let banner = egui::Rect::from_min_size(
-            table_rect.left_top() + vec2(0.0, 21.0),
+            table_rect.left_top() + vec2(0.0, 25.0),
             vec2(table_rect.width(), 18.0),
         );
         let painter = ui.painter().with_clip_rect(table_rect);
@@ -719,9 +779,9 @@ fn fm_tree(ui: &mut egui::Ui, fm: &mut FileManager) {
             // 文件夹图标:已加载=蓝色,未加载=灰蓝色(与右侧文件表同款)
             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
             let color = if loaded {
-                Color32::from_rgb(0x4C, 0x9B, 0xE8)
+                ui.visuals().hyperlink_color
             } else {
-                Color32::from_rgb(0x9A, 0xB0, 0xC8)
+                ui.visuals().weak_text_color()
             };
             if *is_symlink {
                 // 目录树里的链接目录用链条图标标记，仍可正常展开。
@@ -784,7 +844,7 @@ fn fm_tree(ui: &mut egui::Ui, fm: &mut FileManager) {
             }
         });
         if is_cwd {
-            let accent = ui.visuals().selection.bg_fill;
+            let accent = ui.visuals().hyperlink_color;
             ui.painter().set(
                 selection_background,
                 egui::Shape::rect_filled(
@@ -821,10 +881,13 @@ fn fm_tree(ui: &mut egui::Ui, fm: &mut FileManager) {
 // ---------------------------------------------------------------------------
 
 fn fm_table_scroll(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
-    egui::ScrollArea::vertical()
+    egui::ScrollArea::both()
         .id_salt("fm_table_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // 文件表的最小宽度由固定列、文件名和五个列间距决定。
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_min_width(140.0 + 56.0 + 66.0 + 112.0 + 82.0 + 76.0 + 5.0 * 6.0);
             fm_table(ui, fm, ts);
             // 文件表只占用表头和已有行；把余下的可视区域注册为背景响应，
             // 这样空目录或文件行下方的空白处也能打开新建菜单。
@@ -843,7 +906,7 @@ fn fm_table(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
     // 多出的控件会把 Panel 内容高度顶出去,触发面板高度回弹(整体往上抬);
     // 提示由 fm_body 用 painter 覆盖层绘制,不占布局空间
 
-    let row_h = 20.0;
+    let row_h = 23.0;
     // egui_extras 只用 cell 自身的 response 记忆悬停行，cell 内后注册的
     // Label 会截走文字区域的 hover。额外缓存合并响应命中的行，下一帧在
     // 绘制所有单元格前统一 set_hovered，保证文字、图标和空白处高亮一致。
@@ -869,16 +932,16 @@ fn fm_table(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
         .flatten();
     let mut current_hovered = None;
     TableBuilder::new(ui)
-        .striped(true)
+        .striped(false)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::remainder().at_least(140.0)) // 文件名
-        .column(Column::exact(64.0)) // 大小
-        .column(Column::exact(76.0)) // 类型
+        .column(Column::exact(56.0)) // 大小
+        .column(Column::exact(66.0)) // 类型
         .column(Column::exact(112.0)) // 修改时间
-        .column(Column::exact(86.0)) // 权限
+        .column(Column::exact(82.0)) // 权限
         .column(Column::exact(76.0)) // 用户/用户组
         .sense(egui::Sense::click())
-        .header(20.0, |mut header| {
+        .header(24.0, |mut header| {
             header.col(|ui| {
                 sort_header(ui, fm, SortCol::Name, "文件名");
             });
@@ -886,16 +949,16 @@ fn fm_table(ui: &mut egui::Ui, fm: &mut FileManager, ts: &TransferSettings) {
                 sort_header(ui, fm, SortCol::Size, "大小");
             });
             header.col(|ui| {
-                ui.label("类型");
+                ui.weak("类型");
             });
             header.col(|ui| {
                 sort_header(ui, fm, SortCol::Time, "修改时间");
             });
             header.col(|ui| {
-                ui.label("权限");
+                ui.weak("权限");
             });
             header.col(|ui| {
-                ui.label("用户/用户组");
+                ui.weak("用户/用户组");
             });
         })
         .body(|body| {
@@ -1105,7 +1168,16 @@ fn sort_header(ui: &mut egui::Ui, fm: &mut FileManager, col: SortCol, text: &str
         ""
     };
     if ui
-        .add(egui::Button::new(format!("{text}{arrow}")).frame(false))
+        .add(
+            egui::Button::new(RichText::new(format!("{text}{arrow}")).color(
+                if fm.sort_col == col {
+                    ui.visuals().hyperlink_color
+                } else {
+                    ui.visuals().weak_text_color()
+                },
+            ))
+            .frame(false),
+        )
         .clicked()
     {
         fm.sort_by(col);
@@ -1145,9 +1217,9 @@ fn draw_file_icon(ui: &mut egui::Ui, entry: &FileEntry) -> egui::Response {
         };
         Icon::Link.paint_at(ui, rect, color);
     } else if entry.is_dir {
-        draw_folder_icon(ui, rect, Color32::from_rgb(0x4C, 0x9B, 0xE8));
+        draw_folder_icon(ui, rect, ui.visuals().hyperlink_color);
     } else {
-        Icon::File.paint_at(ui, rect, Color32::from_rgb(0xA8, 0xB2, 0xBC));
+        Icon::File.paint_at(ui, rect, ui.visuals().weak_text_color());
     }
     response
 }
@@ -1367,7 +1439,7 @@ fn fm_transfers(ui: &mut egui::Ui, fm: &mut FileManager, max_height: f32, pos: T
                                 ui.painter().rect_filled(
                                     egui::Rect::from_min_size(rect.min, vec2(fill_w, bar_h)),
                                     2.0,
-                                    ui.visuals().selection.bg_fill,
+                                    ui.visuals().hyperlink_color,
                                 );
                             }
                         } else {
@@ -2229,7 +2301,7 @@ mod tests {
     #[test]
     fn create_file_menu_action_opens_dialog() {
         let fm = FileManager::new(None);
-        let mut harness = egui_kittest::Harness::new_ui_state(|ui, fm| fm_new_menu(ui, fm), fm);
+        let mut harness = egui_kittest::Harness::new_ui_state(fm_new_menu, fm);
         harness.get_by_label("新建文件").click();
         harness.step();
         assert!(harness.state().dialogs.create_file_open);
@@ -2393,7 +2465,7 @@ mod tests {
 
         let selected_point = harness.get_by_label("srv").rect().center();
         let visuals = &harness.ctx.style_of(harness.ctx.theme()).visuals;
-        let accent = visuals.selection.bg_fill;
+        let accent = visuals.hyperlink_color;
         let selected_fill = Color32::from_rgba_unmultiplied(
             accent.r(),
             accent.g(),

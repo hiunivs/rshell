@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Alternative commercial licensing and AGPL section 7 terms: see NOTICE.
 
-//! RShell 的统一 Lucide SVG 图标。
+//! RShell 的统一 SVG 图标。
 //!
 //! SVG 字节编译进程序；egui 的加载器会按稳定 URI 缓存解析和纹理结果，
 //! `tint` 只在绘制时着色，因此明暗主题切换不会重复解析资源。
@@ -16,6 +16,7 @@ pub(crate) enum Icon {
     ChevronRight,
     ChevronUp,
     Copy,
+    Database,
     Download,
     File,
     Folder,
@@ -56,6 +57,10 @@ impl Icon {
             Self::Copy => (
                 "bytes://rshell-icons/lucide/copy.svg",
                 include_bytes!("../../assets/icons/lucide/copy.svg"),
+            ),
+            Self::Database => (
+                "bytes://rshell-icons/database.svg",
+                include_bytes!("../../assets/icons/database.svg"),
             ),
             Self::Download => (
                 "bytes://rshell-icons/lucide/download.svg",
@@ -147,15 +152,17 @@ pub(crate) fn icon_button(
     color: Color32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(button_size, Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip);
-    if response.hovered() {
+    if response.hovered() || response.has_focus() {
         ui.painter()
-            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+            .rect_filled(rect, 6.0, ui.visuals().widgets.hovered.bg_fill);
     }
     let paint_color = if response.hovered() {
-        color.gamma_multiply(1.2)
+        ui.visuals().strong_text_color()
     } else {
         color
     };

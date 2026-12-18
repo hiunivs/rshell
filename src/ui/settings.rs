@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Alternative commercial licensing and AGPL section 7 terms: see NOTICE.
 
+use super::{icons::Icon, theme};
 use crate::app::RShellApp;
 use crate::config::{
     ColorScheme, DEFAULT_TERMINAL_BACKGROUND_COLOR, DownloadPathMode, FileOpenMode,
@@ -72,8 +73,9 @@ impl RShellApp {
             settings_viewport_id(),
             egui::ViewportBuilder::default()
                 .with_title("RShell 设置")
-                .with_inner_size([650.0, 420.0])
-                .with_resizable(false),
+                .with_inner_size([744.0, 536.0])
+                .with_min_inner_size([680.0, 440.0])
+                .with_resizable(true),
             |viewport_ui, viewport_class| {
                 let viewport_ctx = viewport_ui.ctx().clone();
                 if viewport_ctx.input(|input| input.viewport().close_requested()) {
@@ -89,7 +91,7 @@ impl RShellApp {
                 }
 
                 let content_frame = Frame::new()
-                    .fill(viewport_ui.visuals().window_fill())
+                    .fill(viewport_ui.visuals().panel_fill)
                     .inner_margin(Margin::symmetric(14, 12));
                 egui::CentralPanel::default()
                     .frame(content_frame)
@@ -110,33 +112,21 @@ impl RShellApp {
                             egui::pos2(left_rect.right() + column_gap, body_rect.top()),
                             body_rect.max,
                         );
-                        let panel_fill = ui.visuals().faint_bg_color;
-                        let panel_stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-                        ui.painter().rect(
-                            left_rect,
-                            6.0,
-                            panel_fill,
-                            panel_stroke,
-                            egui::StrokeKind::Inside,
+                        ui.painter().vline(
+                            left_rect.right(),
+                            left_rect.y_range(),
+                            ui.visuals().window_stroke,
                         );
-                        ui.painter().rect(
-                            right_rect,
-                            6.0,
-                            panel_fill,
-                            panel_stroke,
-                            egui::StrokeKind::Inside,
-                        );
-
                         let left_content = left_rect.shrink(8.0);
-                        let right_content = right_rect.shrink(14.0);
+                        let right_content = right_rect.shrink(6.0);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                             ui.scope_builder(
                                 egui::UiBuilder::new()
                                     .max_rect(left_content)
                                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
                                 |ui| {
-                                    ui.label(RichText::new("设置").strong().size(13.0));
-                                    ui.add_space(5.0);
+                                    ui.heading("设置");
+                                    ui.add_space(12.0);
                                     for page in [
                                         SettingsPage::General,
                                         SettingsPage::Transfers,
@@ -149,7 +139,7 @@ impl RShellApp {
                                     ] {
                                         if settings_nav_button(
                                             ui,
-                                            page.title(),
+                                            page,
                                             self.settings_sub == Some(page),
                                         )
                                         .clicked()
@@ -165,7 +155,10 @@ impl RShellApp {
                                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
                                 |ui| {
                                     egui::ScrollArea::vertical()
-                                        .id_salt("settings_page_scroll")
+                                        .id_salt((
+                                            "settings_page_scroll",
+                                            self.settings_sub.map(SettingsPage::title),
+                                        ))
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
                                             let page =
@@ -227,7 +220,7 @@ impl RShellApp {
         config_changed: &mut bool,
     ) {
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("外观").strong().size(14.0));
             ui.add_space(9.0);
 
@@ -235,7 +228,7 @@ impl RShellApp {
                 .num_columns(2)
                 .spacing([32.0, 14.0])
                 .show(ui, |ui| {
-                    settings_row_label(ui, "主题颜色");
+                    settings_row_label(ui, "主题模式");
                     let mut theme = self.config.theme_mode;
                     egui::ComboBox::from_id_salt("theme_color_v2")
                         .selected_text(theme.label())
@@ -250,29 +243,53 @@ impl RShellApp {
                         self.theme_pref = theme_preference(theme);
                         ctx.set_theme(self.theme_pref);
                         apply_native_window_theme(ctx, theme);
-                        apply_color_scheme(ctx, self.config.color_scheme);
+                        crate::ui::theme::apply(ctx, self.config.color_scheme);
                         *config_changed = true;
                     }
                     ui.end_row();
 
-                    settings_row_label(ui, "配色");
+                    settings_row_label(ui, "强调色");
                     let mut scheme = self.config.color_scheme;
-                    egui::ComboBox::from_id_salt("color_scheme_v2")
-                        .selected_text(scheme.label())
-                        .width(190.0)
-                        .show_ui(ui, |ui| {
-                            for option in [
-                                ColorScheme::Blue,
-                                ColorScheme::Green,
-                                ColorScheme::Purple,
-                                ColorScheme::Orange,
-                            ] {
-                                ui.selectable_value(&mut scheme, option, option.label());
+                    ui.horizontal(|ui| {
+                        for option in [
+                            ColorScheme::Blue,
+                            ColorScheme::Green,
+                            ColorScheme::Purple,
+                            ColorScheme::Orange,
+                        ] {
+                            let color = theme::accent(option, ui.visuals().dark_mode);
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
+                            let selected = scheme == option;
+                            ui.painter().circle_filled(rect.center(), 9.0, color);
+                            if selected || response.hovered() || response.has_focus() {
+                                ui.painter().circle_stroke(
+                                    rect.center(),
+                                    12.0,
+                                    Stroke::new(if selected { 2.0 } else { 1.0 }, color),
+                                );
                             }
-                        });
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::RadioButton,
+                                    true,
+                                    selected,
+                                    option.label(),
+                                )
+                            });
+                            if response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(option.label())
+                                .clicked()
+                            {
+                                scheme = option;
+                            }
+                        }
+                        ui.weak(scheme.label());
+                    });
                     if scheme != self.config.color_scheme {
                         self.config.color_scheme = scheme;
-                        apply_color_scheme(ctx, scheme);
+                        crate::ui::theme::apply(ctx, scheme);
                         *config_changed = true;
                     }
                     ui.end_row();
@@ -281,8 +298,8 @@ impl RShellApp {
 
         ui.add_space(10.0);
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
-            ui.label(RichText::new("SSH终端").strong().size(14.0));
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("SSH 终端").strong().size(14.0));
             ui.add_space(9.0);
 
             egui::Grid::new("ssh_terminal_settings")
@@ -321,21 +338,12 @@ impl RShellApp {
                         *config_changed = true;
                     }
                     ui.end_row();
-
-                    settings_row_label(ui, "主题配色");
-                    ui.add_enabled_ui(false, |ui| {
-                        egui::ComboBox::from_id_salt("ssh_terminal_theme_placeholder")
-                            .selected_text("默认")
-                            .width(190.0)
-                            .show_ui(ui, |_ui| {});
-                    });
-                    ui.end_row();
                 });
         });
 
         ui.add_space(10.0);
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("终端背景").strong().size(14.0));
             ui.add_space(9.0);
 
@@ -404,7 +412,7 @@ impl RShellApp {
                                         ui.painter().rect_stroke(
                                             color_rect.expand(3.0),
                                             5.0,
-                                            Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                                            Stroke::new(2.0, ui.visuals().hyperlink_color),
                                             egui::StrokeKind::Inside,
                                         );
                                     }
@@ -527,7 +535,7 @@ impl RShellApp {
 
     fn show_transfer_settings_page(&mut self, ui: &mut Ui, config_changed: &mut bool) {
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("下载").strong().size(14.0));
             ui.add_space(9.0);
 
@@ -590,7 +598,7 @@ impl RShellApp {
 
         ui.add_space(10.0);
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("文件打开方式").strong().size(14.0));
             ui.add_space(9.0);
 
@@ -655,7 +663,7 @@ impl RShellApp {
 
     fn show_security_settings_page(&mut self, ui: &mut Ui) {
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("凭据").strong().size(14.0));
             ui.add_space(9.0);
 
@@ -705,7 +713,7 @@ impl RShellApp {
 
         ui.add_space(12.0);
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("主机验证").strong().size(14.0));
             ui.add_space(8.0);
             ui.label("SSH 主机指纹记录");
@@ -717,7 +725,7 @@ impl RShellApp {
 
     fn show_shortcut_settings_page(&mut self, ui: &mut Ui, config_changed: &mut bool) {
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             egui::Grid::new("shortcut_settings_grid")
                 .num_columns(2)
                 .spacing([32.0, 14.0])
@@ -745,7 +753,7 @@ impl RShellApp {
 
     fn show_update_settings_page(&mut self, ui: &mut Ui, config_changed: &mut bool) {
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("版本与更新").strong().size(14.0));
             ui.add_space(9.0);
 
@@ -853,7 +861,7 @@ impl RShellApp {
 
     fn show_editor_settings_page(&mut self, ui: &mut Ui, config_changed: &mut bool) {
         settings_section_frame(ui).show(ui, |ui| {
-            ui.set_width(396.0);
+            ui.set_width(ui.available_width());
             egui::Grid::new("editor_settings_grid")
                 .num_columns(2)
                 .spacing([32.0, 14.0])
@@ -941,34 +949,22 @@ impl RShellApp {
     }
 }
 
-fn settings_nav_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let width = ui.available_width();
-    ui.add_sized(
-        [width, 34.0],
-        egui::Button::new(RichText::new(label).size(14.0))
-            .selected(selected)
-            .corner_radius(CornerRadius::same(6)),
-    )
+fn settings_nav_button(ui: &mut Ui, page: SettingsPage, selected: bool) -> egui::Response {
+    let icon = match page {
+        SettingsPage::General => Icon::Settings,
+        SettingsPage::Transfers => Icon::Download,
+        SettingsPage::Editor => Icon::Pencil,
+        SettingsPage::Security => Icon::KeyRound,
+        SettingsPage::Shortcuts => Icon::SquareTerminal,
+        SettingsPage::Updates => Icon::RefreshCw,
+        SettingsPage::Help => Icon::BookOpen,
+        SettingsPage::About => Icon::File,
+    };
+    theme::nav_row(ui, icon, page.title(), None, selected)
 }
 
 fn settings_section_frame(ui: &Ui) -> Frame {
-    let dark = ui.visuals().dark_mode;
-    Frame::new()
-        .fill(if dark {
-            Color32::from_rgb(39, 40, 44)
-        } else {
-            Color32::from_rgb(249, 249, 250)
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if dark {
-                Color32::from_rgb(61, 63, 68)
-            } else {
-                Color32::from_rgb(226, 227, 230)
-            },
-        ))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(16, 14))
+    theme::surface(ui)
 }
 
 fn settings_row_label(ui: &mut Ui, title: &str) {
@@ -988,14 +984,11 @@ fn settings_toggle(ui: &mut Ui, value: &mut bool) -> egui::Response {
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let animation = ui.ctx().animate_bool(response.id, *value);
     let track = rect.shrink(1.0);
-    let mut fill = if *value {
-        ui.visuals().selection.bg_fill
+    let fill = if *value {
+        ui.visuals().hyperlink_color
     } else {
-        ui.visuals().widgets.inactive.bg_fill
+        ui.visuals().window_stroke.color
     };
-    if response.hovered() {
-        fill = fill.gamma_multiply(1.12);
-    }
     ui.painter().rect(
         track,
         track.height() * 0.5,
@@ -1004,14 +997,21 @@ fn settings_toggle(ui: &mut Ui, value: &mut bool) -> egui::Response {
         egui::StrokeKind::Inside,
     );
     let knob_x = egui::lerp((track.left() + 10.0)..=(track.right() - 10.0), animation);
-    ui.painter()
-        .circle_filled(egui::pos2(knob_x, track.center().y), 8.0, Color32::WHITE);
+    ui.painter().circle_filled(
+        egui::pos2(knob_x, track.center().y),
+        8.0,
+        if *value {
+            theme::on_accent(ui)
+        } else {
+            Color32::WHITE
+        },
+    );
     response
 }
 
 fn show_help_settings_page(ui: &mut Ui) {
     settings_section_frame(ui).show(ui, |ui| {
-        ui.set_width(396.0);
+        ui.set_width(ui.available_width());
         ui.label(RichText::new("常用操作").strong().size(14.0));
         ui.add_space(10.0);
         for (title, detail) in [
@@ -1034,7 +1034,7 @@ fn show_help_settings_page(ui: &mut Ui) {
     });
 }
 
-fn paint_rshell_logo(painter: &egui::Painter, rect: egui::Rect) {
+pub(crate) fn paint_rshell_logo(painter: &egui::Painter, rect: egui::Rect) {
     // 与 packaging/macos/make_icon.swift 相同的 ">_" 几何,坐标按 1024 画布缩放。
     let scale = rect.width() / 1024.0;
     let map = |x: f32, y: f32| rect.min + vec2(x * scale, y * scale);
@@ -1058,7 +1058,7 @@ fn paint_rshell_logo(painter: &egui::Painter, rect: egui::Rect) {
 fn show_about_settings_page(ui: &mut Ui) {
     let secondary = ui.visuals().weak_text_color();
     settings_section_frame(ui).show(ui, |ui| {
-        ui.set_width(396.0);
+        ui.set_width(ui.available_width());
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
             let (logo_rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), egui::Sense::hover());
@@ -1072,6 +1072,7 @@ fn show_about_settings_page(ui: &mut Ui) {
             );
             ui.add_space(10.0);
             ui.label("轻量、可靠的 SSH 终端与服务器管理工具");
+            ui.weak("Based on RShell");
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(8.0);
@@ -1142,31 +1143,4 @@ pub(crate) fn apply_native_window_theme(ctx: &egui::Context, theme: ThemeMode) {
     if ctx.viewport_id() != egui::ViewportId::ROOT {
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(native_theme));
     }
-}
-
-pub(crate) fn apply_color_scheme(ctx: &egui::Context, scheme: ColorScheme) {
-    let color = match scheme {
-        // 使用更浅、更亮的蓝色，降低它与深色界面背景之间的反差。
-        ColorScheme::Blue => Color32::from_rgb(0x6E, 0xA4, 0xE5),
-        ColorScheme::Green => Color32::from_rgb(0x35, 0xA8, 0x67),
-        ColorScheme::Purple => Color32::from_rgb(0x8A, 0x63, 0xD2),
-        ColorScheme::Orange => Color32::from_rgb(0xD9, 0x78, 0x32),
-    };
-    ctx.all_styles_mut(|style| {
-        // egui 默认 Window 使用 Heading 绘制标题；统一到自定义标题栏的 16px。
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(16.0));
-        // 默认窗口激活时不再叠加深色标题栏阴影，保持与连接库一致。
-        style.visuals.widgets.open.weak_bg_fill = if style.visuals.dark_mode {
-            Color32::from_rgb(35, 36, 39)
-        } else {
-            Color32::from_rgb(246, 246, 247)
-        };
-        style.visuals.selection.bg_fill = color;
-        style.visuals.hyperlink_color = color;
-        style.visuals.widgets.active.bg_fill = color;
-        style.visuals.widgets.active.bg_stroke.color = color;
-        style.visuals.widgets.hovered.bg_stroke.color = color;
-    });
 }

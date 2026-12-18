@@ -106,10 +106,10 @@ fn main() -> eframe::Result<()> {
             .with_icon(std::sync::Arc::new(app_icon_data()))
             .with_inner_size(initial_window_size)
             .with_min_inner_size([1024.0, 640.0])
-            // macOS 原生标题栏使用透明材质，由 egui 背景提供一致的颜色。
+            // macOS 标签栏与窗口按钮共用一行，窗口名称仍用于 Dock 菜单。
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
-            .with_title_shown(true)
+            .with_title_shown(false)
             .with_titlebar_buttons_shown(true),
         wgpu_options: wgpu_options(),
         ..Default::default()

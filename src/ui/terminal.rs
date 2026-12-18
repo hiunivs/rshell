@@ -41,7 +41,22 @@ impl RShellApp {
         };
         let terminal_font_size = self.config.ssh_terminal.font_size as f32;
         let right_click_paste = self.config.shortcuts.right_click_paste;
+        let is_sysinfo = matches!(
+            self.sessions.get(self.active).map(|s| s.kind),
+            Some(crate::app::SessionKind::SysInfo(_))
+        );
+        if !is_launcher && !is_sysinfo && !no_cmd_bar_debug() {
+            egui::Panel::bottom("command_bar")
+                .frame(
+                    egui::Frame::new()
+                        .fill(ui.visuals().window_fill)
+                        .inner_margin(egui::Margin::symmetric(10, 5)),
+                )
+                .show(ui, |ui| self.show_cmd_bar(ui));
+        }
         let background = if is_launcher {
+            ui.visuals().window_fill
+        } else if is_sysinfo {
             ui.visuals().panel_fill
         } else {
             configured_color
@@ -54,21 +69,12 @@ impl RShellApp {
                     return;
                 }
                 // 系统信息页标签:整页渲染,无终端和命令条
-                let is_sysinfo = matches!(
-                    self.sessions.get(self.active).map(|s| s.kind),
-                    Some(crate::app::SessionKind::SysInfo(_))
-                );
                 if is_sysinfo {
                     self.show_sysinfo_page(ui);
                     return;
                 }
-                // 底部固定高度留给命令输入条,其余全给终端
-                let bar_h = 30.0;
-                let term_h = (ui.available_height() - bar_h).max(0.0);
-                let w = ui.available_width();
-
                 if !no_term_alloc_debug() {
-                    ui.allocate_ui(egui::vec2(w, term_h), |ui| {
+                    ui.allocate_ui(ui.available_size(), |ui| {
                         let idx = self.active;
                         if let Some(session) = self.sessions.get_mut(idx) {
                             match session.term.as_mut() {
@@ -100,10 +106,6 @@ impl RShellApp {
                             });
                         }
                     });
-                }
-
-                if !no_cmd_bar_debug() {
-                    self.show_cmd_bar(ui);
                 }
             });
     }
@@ -187,20 +189,30 @@ impl RShellApp {
     /// 命令输入条:回车发送到当前终端,↑↓ 翻阅历史,历史按钮弹出菜单
     fn show_cmd_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().interact_size.y = 26.0;
+            ui.add(Icon::SquareTerminal.image(16.0, ui.visuals().weak_text_color()));
             // 有弹窗时命令输入条也不能接收按键：它通常画在弹窗之后，
             // 保留焦点时回车会把命令直接发进 shell。
             let modal_blocked = crate::ui::dialog::modal_keyboard_blocked(ui.ctx());
             // 右侧固定控件(历史/设置/选项/连接图标)预留宽度。
             // TextEdit 用 desired_width(INFINITY) 会把后面的控件挤出可视区
-            let reserved = 194.0;
+            let editable = self
+                .sessions
+                .get(self.active)
+                .is_some_and(|s| s.kind == crate::app::SessionKind::Ssh);
+            let reserved = if editable { 148.0 } else { 116.0 };
             let input_w = (ui.available_width() - reserved).max(80.0);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.cmd_input)
-                    .hint_text("命令输入(回车发送,↑↓ 历史)")
-                    .desired_width(input_w)
-                    .interactive(!modal_blocked),
-            );
+            let resp = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.cmd_input)
+                        .hint_text("输入命令")
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::symmetric(9, 4))
+                        .desired_width(input_w)
+                        .interactive(!modal_blocked),
+                )
+                .on_hover_text("回车发送 · ↑ ↓ 浏览历史");
 
             // ↑↓ 翻阅命令历史
             if !modal_blocked && resp.has_focus() {
@@ -237,7 +249,7 @@ impl RShellApp {
             }
 
             // 历史菜单
-            ui.menu_button("历史", |ui| {
+            super::theme::toolbar_menu(ui, "历史", |ui| {
                 crate::ui::dialog::mark_modal(ui.ctx());
                 if self.cmd_history.is_empty() {
                     ui.label(RichText::new("（空）").weak());
@@ -262,38 +274,25 @@ impl RShellApp {
                     ui.close();
                 }
             });
-            // 设置齿轮:编辑当前会话的连接信息(仅 SSH 会话可用)
-            {
-                let editable = self
-                    .sessions
-                    .get(self.active)
-                    .is_some_and(|s| s.kind == crate::app::SessionKind::Ssh);
-                let resp = icon_button(
+            if editable
+                && icon_button(
                     ui,
                     Icon::Settings,
-                    if editable {
-                        "连接设置"
-                    } else {
-                        "本机会话无连接设置"
-                    },
-                    egui::vec2(22.0, 20.0),
+                    "连接设置",
+                    egui::vec2(26.0, 26.0),
                     15.0,
-                    if editable {
-                        egui::Color32::WHITE
-                    } else {
-                        ui.visuals().weak_text_color()
-                    },
-                );
-                if resp.clicked() && editable {
-                    self.open_session_edit();
-                }
+                    ui.visuals().text_color(),
+                )
+                .clicked()
+            {
+                self.open_session_edit();
             }
             // 重连/断开:连接中显示电源图标(点击断开),
             // 断开/失败后显示循环箭头(点击重连)
             if let Some(session) = self.sessions.get(self.active) {
                 let connected = session.is_connected();
                 let (icon, tip, color) = if connected {
-                    (Icon::Power, "断开连接", Color32::from_rgb(0xE8, 0x4C, 0x3D))
+                    (Icon::Power, "断开连接", ui.visuals().error_fg_color)
                 } else {
                     (
                         Icon::RefreshCw,
@@ -301,7 +300,7 @@ impl RShellApp {
                         Color32::from_rgb(0x35, 0xC4, 0x50),
                     )
                 };
-                if icon_button(ui, icon, tip, egui::vec2(22.0, 20.0), 15.0, color).clicked() {
+                if icon_button(ui, icon, tip, egui::vec2(26.0, 26.0), 15.0, color).clicked() {
                     let ctx = ui.ctx().clone();
                     let session = &mut self.sessions[self.active];
                     if connected {
@@ -322,7 +321,7 @@ impl RShellApp {
                 ui,
                 file_panel_icon,
                 file_panel_tip,
-                egui::vec2(22.0, 20.0),
+                egui::vec2(26.0, 26.0),
                 15.0,
                 ui.visuals().text_color(),
             )

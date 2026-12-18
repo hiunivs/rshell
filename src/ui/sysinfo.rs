@@ -36,6 +36,8 @@ impl RShellApp {
                     .inner_margin(egui::Margin::symmetric(16, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.heading(format!("系统信息 · {}", session.host));
+                        ui.add_space(10.0);
                         match metrics.as_deref() {
                             Some(m) => sysinfo_detail(ui, m),
                             None => {
@@ -50,7 +52,7 @@ impl RShellApp {
 
 fn sysinfo_detail(ui: &mut egui::Ui, m: &SystemMetrics) {
     // ---- 基本信息 ----
-    detail_section(ui, |ui| {
+    detail_section(ui, "主机概览", |ui| {
         info_row(ui, "操作系统", or_dash(&m.os_pretty));
         info_row(ui, "内核", or_dash(&m.kernel_name));
         info_row(ui, "内核版本", or_dash(&m.kernel_release));
@@ -60,7 +62,7 @@ fn sysinfo_detail(ui: &mut egui::Ui, m: &SystemMetrics) {
     ui.add_space(10.0);
 
     // ---- CPU ----
-    detail_section(ui, |ui| {
+    detail_section(ui, "处理器", |ui| {
         info_row(ui, "处理器名称", or_dash(&m.cpu_model));
         ui.add_space(6.0);
         section_row(ui, "处理器参数", |ui| {
@@ -125,7 +127,7 @@ fn sysinfo_detail(ui: &mut egui::Ui, m: &SystemMetrics) {
     ui.add_space(10.0);
 
     // ---- 内存 / 交换 ----
-    detail_section(ui, |ui| {
+    detail_section(ui, "内存与交换空间", |ui| {
         let min_block_width = 310.0;
         let two_columns =
             ui.available_width() >= min_block_width * 2.0 + ui.spacing().item_spacing.x;
@@ -151,7 +153,7 @@ fn sysinfo_detail(ui: &mut egui::Ui, m: &SystemMetrics) {
     ui.add_space(10.0);
 
     // ---- 网络接口 ----
-    detail_section(ui, |ui| {
+    detail_section(ui, "网络接口", |ui| {
         section_row(ui, "接口", |ui| {
             table_header(ui, &["名称", "发送", "接收", "发送速度", "接收速度"]);
             for n in &m.nets {
@@ -174,9 +176,9 @@ fn sysinfo_detail(ui: &mut egui::Ui, m: &SystemMetrics) {
     ui.add_space(10.0);
 
     // ---- 文件系统(全部,含 tmpfs 等虚拟文件系统) ----
-    detail_section(ui, |ui| {
+    detail_section(ui, "存储设备", |ui| {
         section_row(ui, "文件系统", |ui| {
-            table_header(ui, &["名称", "大小", "已用", "", "可用", "挂载点"]);
+            table_header(ui, &["名称", "大小", "已用", "占用率", "可用", "挂载点"]);
             for d in &m.disks {
                 table_row(
                     ui,
@@ -207,19 +209,13 @@ fn section_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) 
 }
 
 /// 带边框的独立信息区块，用于清晰区分不同类别。
-fn detail_section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(egui::Stroke::new(
-            1.0,
-            ui.visuals().widgets.noninteractive.bg_stroke.color,
-        ))
-        .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        });
+fn detail_section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    super::theme::surface(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).strong().size(15.0));
+        ui.add_space(6.0);
+        add(ui);
+    });
 }
 
 fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -229,11 +225,20 @@ fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
 }
 
 /// 表头:弱化文本,定宽列(第一列更宽)
+fn column_width(ui: &egui::Ui, count: usize, index: usize) -> f32 {
+    let available =
+        ui.available_width() - ui.spacing().item_spacing.x * count.saturating_sub(1) as f32;
+    let scale = (available / (200.0 + 90.0 * count.saturating_sub(1) as f32)).clamp(0.0, 1.0);
+    scale * if index == 0 { 200.0 } else { 90.0 }
+}
+
 fn table_header(ui: &mut egui::Ui, cols: &[&str]) {
     ui.horizontal(|ui| {
         let row_h = body_row_height(ui);
+        let first = column_width(ui, cols.len(), 0);
+        let rest = column_width(ui, cols.len(), 1);
         for (i, c) in cols.iter().enumerate() {
-            let w = if i == 0 { 200.0 } else { 90.0 };
+            let w = if i == 0 { first } else { rest };
             ui.add_sized([w, row_h], egui::Label::new(RichText::new(*c).weak()));
         }
     });
@@ -242,8 +247,10 @@ fn table_header(ui: &mut egui::Ui, cols: &[&str]) {
 fn table_row<S: AsRef<str>>(ui: &mut egui::Ui, cols: &[S]) {
     ui.horizontal(|ui| {
         let row_h = body_row_height(ui);
+        let first = column_width(ui, cols.len(), 0);
+        let rest = column_width(ui, cols.len(), 1);
         for (i, c) in cols.iter().enumerate() {
-            let w = if i == 0 { 200.0 } else { 90.0 };
+            let w = if i == 0 { first } else { rest };
             ui.add_sized([w, row_h], egui::Label::new(c.as_ref()).truncate());
         }
     });

@@ -16,15 +16,8 @@ pub(crate) fn window_frame_with_margin(ctx: &Context, margin: Margin) -> Frame {
     let dark = visuals.dark_mode;
     Frame::new()
         .fill(visuals.window_fill())
-        .stroke(Stroke::new(
-            1.0,
-            if dark {
-                Color32::from_rgb(62, 64, 68)
-            } else {
-                Color32::from_rgb(205, 207, 211)
-            },
-        ))
-        .corner_radius(CornerRadius::same(10))
+        .stroke(visuals.window_stroke)
+        .corner_radius(visuals.window_corner_radius)
         .shadow(egui::epaint::Shadow {
             offset: [0, 10],
             blur: 22,
@@ -178,7 +171,7 @@ pub(crate) fn compact_dialog_window(
 
 /// 原生子窗口（设置、连接库、编辑器）标题栏的高度。
 ///
-/// macOS 标准窗口标题栏是 28pt（主窗口也用 28pt 预留原生标题栏区域）；
+/// macOS 标准窗口标题栏是 28pt，主窗口侧栏也据此避开窗口按钮。
 /// Windows/Linux 使用接近系统标题栏的 32pt。
 pub(crate) fn native_title_bar_height() -> f32 {
     #[cfg(target_os = "macos")]
@@ -256,50 +249,12 @@ fn traffic_lights(ui: &mut Ui, rect: egui::Rect) -> bool {
 /// （egui 会回退为 drag-anywhere），标题栏本身不额外拦截拖动。
 pub(crate) fn compact_title_bar(ui: &mut Ui, title: &str) -> bool {
     let height = native_title_bar_height();
-    let dark = ui.visuals().dark_mode;
-    let fill = ui.visuals().widgets.open.weak_bg_fill;
-    let divider = if dark {
-        Color32::from_rgb(62, 64, 68)
-    } else {
-        Color32::from_rgb(218, 219, 222)
-    };
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius {
-            nw: 9,
-            ne: 9,
-            sw: 0,
-            se: 0,
-        },
-        fill,
-    );
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, divider));
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        title,
-        egui::FontId::proportional(16.0),
-        ui.visuals().text_color(),
-    );
-
-    traffic_lights(ui, rect)
+    title_bar_with_height(ui, title, ui.available_width(), height)
 }
 
 pub(crate) fn title_bar_with_height(ui: &mut Ui, title: &str, width: f32, height: f32) -> bool {
-    let dark = ui.visuals().dark_mode;
-    let fill = if dark {
-        Color32::from_rgb(35, 36, 39)
-    } else {
-        Color32::from_rgb(246, 246, 247)
-    };
-    let divider = if dark {
-        Color32::from_rgb(62, 64, 68)
-    } else {
-        Color32::from_rgb(218, 219, 222)
-    };
+    let fill = ui.visuals().faint_bg_color;
+    let divider = ui.visuals().window_stroke.color;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
     ui.painter().rect_filled(
         rect,
@@ -352,14 +307,18 @@ fn primary_button_enabled_with_size(
     label: &str,
     size: egui::Vec2,
 ) -> egui::Response {
-    let fill = ui.visuals().selection.bg_fill;
+    let fill = ui.visuals().hyperlink_color;
     ui.add_enabled(
         enabled,
-        egui::Button::new(egui::RichText::new(label).color(Color32::WHITE).strong())
-            .min_size(size)
-            .corner_radius(CornerRadius::same(6))
-            .fill(fill)
-            .stroke(Stroke::NONE),
+        egui::Button::new(
+            egui::RichText::new(label)
+                .color(super::theme::on_accent(ui))
+                .strong(),
+        )
+        .min_size(size)
+        .corner_radius(CornerRadius::same(6))
+        .fill(fill)
+        .stroke(Stroke::NONE),
     )
 }
 

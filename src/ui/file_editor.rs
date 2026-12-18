@@ -1258,7 +1258,7 @@ impl RShellApp {
                 });
                 if style_current != Some(wanted_style) {
                     vp_ctx.set_theme(self.theme_pref);
-                    crate::ui::settings::apply_color_scheme(&vp_ctx, self.config.color_scheme);
+                    crate::ui::theme::apply(&vp_ctx, self.config.color_scheme);
                     crate::ui::settings::apply_native_window_theme(&vp_ctx, self.config.theme_mode);
                     vp_ctx.data_mut(|data| data.insert_temp(style_flag, wanted_style));
                 }
@@ -1404,11 +1404,11 @@ impl RShellApp {
 
         // 标签条 + 编辑区
         egui::CentralPanel::default().show(ui, |ui| {
-            // 标签条(自绘,样式与主窗口会话标签一致:[× 文件名],块间用间隙分隔)
+            // 标签条与主窗口共用交互和样式
             egui::ScrollArea::horizontal()
                 .id_salt("editor_tabs")
                 .auto_shrink([false, false])
-                .max_height(28.0)
+                .max_height(36.0)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1824,107 +1824,18 @@ impl RShellApp {
     }
 }
 
-/// 标签交互结果
-enum TabAction {
-    None,
-    Activate,
-    Close,
-}
+use super::tab_bar::{Tab, TabAction};
 
-/// 自绘编辑器标签:[× 文件名(● 脏标记)],与主窗口会话标签(tab_bar.rs)同风格。
-/// × 在标签左侧、与文字同色,悬停变红;中键点击也可关闭。
 fn editor_tab(ui: &mut egui::Ui, doc: &EditorDoc, selected: bool) -> TabAction {
-    use egui::{Align2, CursorIcon, FontId, Pos2, Sense, Stroke, StrokeKind, vec2};
-    let font = FontId::proportional(13.0);
-    let tab_label = editor_tab_label(doc);
-    let text_color = if selected {
-        ui.visuals().strong_text_color()
-    } else {
-        ui.visuals().text_color()
-    };
-    let text_w = ui.fonts_mut(|f| {
-        f.layout_no_wrap(tab_label.clone(), font.clone(), text_color)
-            .size()
-            .x
-    });
-    let pad_l = 5.0;
-    let x_box = 14.0; // × 点击区
-    let gap = 3.0;
-    let dot_w = if doc.dirty { 13.0 } else { 0.0 };
-    let pad_r = 8.0;
-    let tab_h = 22.0;
-    let tab_w = pad_l + x_box + gap + text_w + dot_w + pad_r;
-
-    let (rect, resp) = ui.allocate_exact_size(vec2(tab_w, tab_h), Sense::click());
-    let bg = if selected {
-        ui.visuals().selection.bg_fill
-    } else if resp.hovered() {
-        ui.visuals().faint_bg_color
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(4),
-        bg,
-        Stroke::NONE,
-        StrokeKind::Inside,
-    );
-    // 左侧 × 区(后注册→同层命中赢,吃掉该区域的点击=关闭)
-    let x_rect = egui::Rect::from_min_size(
-        Pos2::new(rect.left() + pad_l, rect.top() + (tab_h - x_box) * 0.5),
-        vec2(x_box, x_box),
-    );
-    let x_resp = ui
-        .interact(
-            x_rect,
-            ui.id().with(("editor_tab_x", &doc.path)),
-            Sense::click(),
-        )
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("关闭标签");
-    let x_color = if x_resp.hovered() {
-        Color32::from_rgb(0xE8, 0x4C, 0x3D)
-    } else {
-        text_color
-    };
-    crate::ui::icons::Icon::X.paint_at(
-        ui,
-        egui::Rect::from_center_size(x_rect.center(), vec2(11.0, 11.0)),
-        x_color,
-    );
-    // 文件名
-    let name_x = rect.left() + pad_l + x_box + gap;
-    ui.painter().text(
-        Pos2::new(name_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        &tab_label,
-        font,
-        text_color,
-    );
-    // 脏标记 ●:亮橙色,明暗主题下都与标签背景拉开对比
-    if doc.dirty {
-        ui.painter().text(
-            Pos2::new(name_x + text_w + 4.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "●",
-            FontId::proportional(10.0),
-            Color32::from_rgb(0xFF, 0x9F, 0x0A),
-        );
+    Tab {
+        title: &editor_tab_label(doc),
+        tooltip: &doc.path,
+        icon: super::icons::Icon::File,
+        selected,
+        dirty: doc.dirty,
+        middle_close: true,
     }
-    resp.clone()
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(&doc.path);
-    if x_resp.clicked()
-        || x_resp.clicked_by(egui::PointerButton::Middle)
-        || resp.clicked_by(egui::PointerButton::Middle)
-    {
-        TabAction::Close
-    } else if resp.clicked() {
-        TabAction::Activate
-    } else {
-        TabAction::None
-    }
+    .show(ui, 31.0)
 }
 
 fn editor_tab_label(doc: &EditorDoc) -> String {
@@ -3973,8 +3884,10 @@ mod tests {
     #[test]
     fn highlight_env_uses_configured_theme_with_fallback() {
         let default_env = HighlightEnv::new("a.rs", true, &EditorSettings::default());
-        let mut settings = EditorSettings::default();
-        settings.highlight_theme_dark = "Solarized (dark)".into();
+        let mut settings = EditorSettings {
+            highlight_theme_dark: "Solarized (dark)".into(),
+            ..Default::default()
+        };
         let custom = HighlightEnv::new("a.rs", true, &settings);
         assert_ne!(
             custom.theme_bg, default_env.theme_bg,

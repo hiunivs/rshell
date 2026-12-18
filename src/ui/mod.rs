@@ -15,3 +15,4 @@ pub mod sidebar;
 pub mod sysinfo;
 pub mod tab_bar;
 pub mod terminal;
+pub mod theme;

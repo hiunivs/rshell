@@ -1418,6 +1418,23 @@ fn letter_index(key: egui::Key) -> Option<u8> {
 }
 
 #[cfg(test)]
+impl TermView {
+    pub(crate) fn preview(ctx: &egui::Context) -> Self {
+        let (cmd_tx, _) = session::cmd_channel();
+        let (_, data_rx) = session::data_channel(ctx.clone());
+        let (_, event_rx) = std::sync::mpsc::channel();
+        Self::with_channels(
+            ctx,
+            TermDims { cols: 80, rows: 24 },
+            cmd_tx,
+            data_rx,
+            event_rx,
+            None,
+        )
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
